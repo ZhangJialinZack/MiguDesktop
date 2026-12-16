@@ -6,6 +6,7 @@ import {
   SWP_NOMOVE,
   SWP_NOSIZE,
   Win32TaskbarIntegration,
+  createKoffiWin32Native,
   isFullscreenForegroundWindow,
   windowHandleFromBuffer,
   type NativeWinEventHook,
@@ -271,5 +272,98 @@ describe('Win32TaskbarIntegration (Route A)', () => {
     expect(integration.reassertTopmostIfNeeded(true)).toBe(false);
     expect(integration.isAboveShellTray(0x10n)).toBeNull();
     expect(() => integration.dispose()).not.toThrow();
+  });
+});
+
+describe('createKoffiWin32Native WinEvent hook cleanup', () => {
+  function createFakeKoffi(unhookResult: boolean): {
+    module: unknown;
+    unregister: ReturnType<typeof vi.fn>;
+    unhookCalls: () => number;
+  } {
+    let unhookCalls = 0;
+    const unregister = vi.fn();
+    const user32 = {
+      func(definition: string): (...args: unknown[]) => unknown {
+        if (definition.includes('UnhookWinEvent')) {
+          return () => {
+            unhookCalls += 1;
+            return unhookResult;
+          };
+        }
+        if (definition.includes('SetWinEventHook')) {
+          return () => 0x1234n;
+        }
+        return () => null;
+      },
+    };
+    return {
+      module: {
+        load: vi.fn(() => user32),
+        struct: vi.fn(() => ({})),
+        proto: vi.fn(() => ({})),
+        pointer: vi.fn(() => ({})),
+        register: vi.fn(() => 0x5678n),
+        unregister,
+      },
+      unregister,
+      unhookCalls: () => unhookCalls,
+    };
+  }
+
+  it('keeps the callback registered and warns when UnhookWinEvent fails', () => {
+    if (process.platform !== 'win32') return;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fake = createFakeKoffi(false);
+    try {
+      const native = createKoffiWin32Native(fake.module);
+      expect(native).not.toBeNull();
+      const hook = native!.createWinEventHook(() => undefined);
+      expect(hook).not.toBeNull();
+      hook!.dispose();
+      expect(fake.unhookCalls()).toBe(1);
+      expect(fake.unregister).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('keeping WinEvent callback registered'),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('unregisters the callback only after a successful UnhookWinEvent', () => {
+    if (process.platform !== 'win32') return;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fake = createFakeKoffi(true);
+    try {
+      const native = createKoffiWin32Native(fake.module);
+      expect(native).not.toBeNull();
+      const hook = native!.createWinEventHook(() => undefined);
+      expect(hook).not.toBeNull();
+      hook!.dispose();
+      expect(fake.unhookCalls()).toBe(1);
+      expect(fake.unregister).toHaveBeenCalledWith(0x5678n);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a concise warning and returns null when the koffi module cannot initialize', () => {
+    if (process.platform !== 'win32') return;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const broken = {
+        load: () => {
+          throw new Error('koffi native addon missing');
+        },
+      };
+      expect(createKoffiWin32Native(broken)).toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to initialize koffi Win32 taskbar backend'),
+        'koffi native addon missing',
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

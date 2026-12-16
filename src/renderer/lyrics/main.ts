@@ -416,27 +416,39 @@ card.addEventListener('pointermove', (event: PointerEvent) => {
   api.dragMove();
 });
 
-function finishDrag(event: PointerEvent): void {
-  if (activeDragPointerId === null || event.pointerId !== activeDragPointerId) {
+function finishDrag(event?: PointerEvent): void {
+  if (activeDragPointerId === null) {
     return;
   }
+  if (event && event.pointerId !== activeDragPointerId) return;
+  const pointerId = activeDragPointerId;
   activeDragPointerId = null;
   card.classList.remove('is-dragging');
   try {
-    if (card.hasPointerCapture(event.pointerId)) {
-      card.releasePointerCapture(event.pointerId);
+    if (card.hasPointerCapture(pointerId)) {
+      card.releasePointerCapture(pointerId);
     }
   } catch {
     // Ignore capture release errors.
   }
   api.endDrag();
   if (lyricsSettings.surface === 'taskbar' && !lyricsSettings.locked) {
-    setTaskbarHovered(isPointInsideTaskbarCard(event.clientX, event.clientY));
+    setTaskbarHovered(
+      event
+        ? isPointInsideTaskbarCard(event.clientX, event.clientY)
+        : false,
+    );
   }
 }
 
 card.addEventListener('pointerup', finishDrag);
 card.addEventListener('pointercancel', finishDrag);
+card.addEventListener('lostpointercapture', (event) => {
+  if (activeDragPointerId === event.pointerId) finishDrag(event);
+});
+window.addEventListener('blur', () => {
+  finishDrag();
+});
 
 function isPointInsideTaskbarCard(clientX: number, clientY: number): boolean {
   const rect = card.getBoundingClientRect();

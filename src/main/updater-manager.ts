@@ -150,6 +150,7 @@ export class UpdaterManager {
    * the updater cannot reach GitHub or has no app-update.yml.
    */
   check(): Promise<UpdateState> {
+    if (this.downloadPromise) return Promise.resolve(this.getState());
     if (this.checkPromise) return this.checkPromise;
     this.checkPromise = this.doCheck().finally(() => {
       this.checkPromise = null;

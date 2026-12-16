@@ -37,11 +37,12 @@ export interface LyricsWindowOptions {
 }
 
 const TASKBAR_FALLBACK_INTERVAL_MS = 500;
+const DRAG_IDLE_TIMEOUT_MS = 15_000;
 
 /**
  * Transparent, always-on-top Desktop Lyrics overlay supporting two built-in
  * surfaces with zero external binaries:
- * - `floating`: frosted-glass floating capsule (`720x124`)
+ * - `floating`: frosted-glass floating capsule (`520x116`)
  * - `taskbar`: compact transparent strip anchored over the Windows taskbar
  *   using Route A (WinEventHook + Z-order-aware HWND_TOPMOST bounce)
  *
@@ -71,6 +72,7 @@ export class LyricsWindowController {
     winX: number;
     winY: number;
   } | null = null;
+  private dragTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly onDisplayMetricsChanged = (): void => {
     if (this.win && !this.win.isDestroyed() && this.win.isVisible()) {
@@ -237,6 +239,7 @@ export class LyricsWindowController {
     win.on('closed', () => {
       if (this.win !== win) return;
       this.stopTaskbarKeepalive();
+      this.clearDragTimeout();
       if (!this.recreating) this.detachDisplayListener();
       if (this.moveTimer !== null) {
         clearTimeout(this.moveTimer);
@@ -259,6 +262,7 @@ export class LyricsWindowController {
   private recreateWindow(showAfter: boolean): void {
     const previous = this.win;
     this.stopTaskbarKeepalive();
+    this.clearDragTimeout();
     if (this.moveTimer !== null) {
       clearTimeout(this.moveTimer);
       this.moveTimer = null;
@@ -470,6 +474,41 @@ export class LyricsWindowController {
     this.options.savePosition(point);
   }
 
+  /** Persist a debounced lyrics position before quit / Windows logoff. */
+  flushPendingPosition(): void {
+    if (this.moveTimer === null) return;
+    clearTimeout(this.moveTimer);
+    this.moveTimer = null;
+    if (this.win && !this.win.isDestroyed()) {
+      this.saveCurrentPosition(this.win);
+    }
+  }
+
+  private clearDragTimeout(): void {
+    if (this.dragTimeoutTimer !== null) {
+      clearTimeout(this.dragTimeoutTimer);
+      this.dragTimeoutTimer = null;
+    }
+  }
+
+  private scheduleDragTimeout(): void {
+    this.clearDragTimeout();
+    this.dragTimeoutTimer = setTimeout(() => {
+      this.dragTimeoutTimer = null;
+      if (!this.dragOrigin) return;
+      // Pointer-up can be lost when the taskbar or Start Menu steals capture.
+      // Clearing the drag state after idle time lets Win32 topmost recovery
+      // and mouse pass-through resume instead of staying stuck forever.
+      this.dragOrigin = null;
+      this.taskbarMouseThrough = this.options.getSurface() === 'taskbar';
+      if (this.win && !this.win.isDestroyed()) {
+        this.saveCurrentPosition(this.win);
+        this.applyLockedState(this.win, this.options.getLocked());
+        if (this.taskbarSupportActive) this.enforceTopmost(this.win);
+      }
+    }, DRAG_IDLE_TIMEOUT_MS);
+  }
+
   private reveal(win: BrowserWindow): void {
     if (win.isDestroyed()) return;
     this.pendingShow = false;
@@ -503,13 +542,10 @@ export class LyricsWindowController {
 
   hide(): void {
     this.pendingShow = false;
+    this.clearDragTimeout();
     this.dragOrigin = null;
     this.stopTaskbarKeepalive();
-    if (this.moveTimer !== null) {
-      clearTimeout(this.moveTimer);
-      this.moveTimer = null;
-      if (this.win) this.saveCurrentPosition(this.win);
-    }
+    this.flushPendingPosition();
     if (this.win && !this.win.isDestroyed()) this.win.hide();
   }
 
@@ -522,12 +558,14 @@ export class LyricsWindowController {
     const cursor = screen.getCursorScreenPoint();
     const [winX, winY] = this.win.getPosition();
     this.taskbarMouseThrough = false;
+    this.clearDragTimeout();
     this.dragOrigin = {
       cursorX: cursor.x,
       cursorY: cursor.y,
       winX,
       winY,
     };
+    this.scheduleDragTimeout();
     this.applyLockedState(this.win, false);
   }
 
@@ -573,9 +611,11 @@ export class LyricsWindowController {
     } finally {
       this.applyingBounds = false;
     }
+    this.scheduleDragTimeout();
   }
 
   endDrag(): void {
+    this.clearDragTimeout();
     if (!this.dragOrigin) return;
     this.dragOrigin = null;
     if (this.win && !this.win.isDestroyed()) {

@@ -10,6 +10,18 @@ import {
 } from '../shared/audio-quality';
 import { createIdlePlaybackState } from '../shared/defaults';
 import { IPC } from '../shared/ipc';
+import {
+  MAX_LYRICS_RAW_BYTES,
+  isAllowedBridgePageHostname,
+  normalizeMiguLyricsUrl,
+} from '../shared/security-policy';
+import {
+  AUDIO_TITLE_CACHE_LIMIT,
+  BoundedCache,
+  BoundedSet,
+  CATALOG_CACHE_LIMIT,
+  LYRICS_RAW_CACHE_LIMIT,
+} from '../shared/bounded-cache';
 import type {
   AudioQuality,
   BridgeLyricsPayload,
@@ -74,6 +86,10 @@ body::-webkit-scrollbar,
  */
 function installMainWorldBridge(token: string): void {
   const page = window as unknown as Record<string, unknown>;
+  const bridgeHost = String(location.hostname || '')
+    .toLowerCase()
+    .replace(/\.+$/, '');
+  if (bridgeHost !== 'music.migu.cn') return;
   if (page.__miguDesktopBridgeInstalled === true) return;
   try {
     Object.defineProperty(page, '__miguDesktopBridgeInstalled', {
@@ -86,7 +102,39 @@ function installMainWorldBridge(token: string): void {
     page.__miguDesktopBridgeInstalled = true;
   }
 
-  const medias = new Set<HTMLMediaElement>();
+  const MAX_MEDIA_REFS = 64;
+  const MAX_CATALOG_CACHE = 500;
+  const MAX_NETWORK_INSPECT_BYTES = 1.5 * 1024 * 1024;
+  const MAX_LYRICS_RAW_BYTES_LOCAL = 200 * 1024;
+  const mediaRefs: WeakRef<HTMLMediaElement>[] = [];
+  const mediaSeen = new WeakSet<HTMLMediaElement>();
+  const setBoundedMap = <K, V>(
+    map: Map<K, V>,
+    key: K,
+    value: V,
+    maxEntries = MAX_CATALOG_CACHE,
+  ): void => {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > maxEntries) {
+      const oldest = map.keys().next();
+      if (oldest.done) break;
+      map.delete(oldest.value);
+    }
+  };
+  const addBoundedSet = <T>(
+    set: Set<T>,
+    value: T,
+    maxEntries = MAX_CATALOG_CACHE,
+  ): void => {
+    if (set.has(value)) set.delete(value);
+    set.add(value);
+    while (set.size > maxEntries) {
+      const oldest = set.values().next();
+      if (oldest.done) break;
+      set.delete(oldest.value);
+    }
+  };
   let activeMedia: HTMLMediaElement | null = null;
   let emitTimer: number | null = null;
   let lastEmitAt = 0;
@@ -145,7 +193,8 @@ function installMainWorldBridge(token: string): void {
   let lastRequestedTone: ToneFlag = 'PQ';
   let lastSongUnsupported = false;
   let listenMediaSeq = 0;
-  let reloadSeq = 0;
+  let reloadInFlight = false;
+  let pendingReloadQuality: ToneFlag | null = null;
   let lastListenMedia: {
     ok: boolean;
     requested: ToneFlag;
@@ -176,6 +225,27 @@ function installMainWorldBridge(token: string): void {
       return new URL(rawUrl, location.href).href;
     } catch {
       return rawUrl;
+    }
+  };
+
+  const isAllowedMiguHost = (hostname: string): boolean => {
+    const host = hostname.toLowerCase().replace(/\.+$/, '');
+    return host === 'migu.cn' || host.endsWith('.migu.cn');
+  };
+
+  const normalizeAllowedResourceUrl = (raw: string): string => {
+    try {
+      const parsed = new URL(raw, location.href);
+      if (parsed.username || parsed.password || parsed.port !== '') return '';
+      if (!isAllowedMiguHost(parsed.hostname)) return '';
+      if (parsed.protocol === 'http:') {
+        parsed.protocol = 'https:';
+      } else if (parsed.protocol !== 'https:') {
+        return '';
+      }
+      return parsed.href;
+    } catch {
+      return '';
     }
   };
 
@@ -420,10 +490,16 @@ function installMainWorldBridge(token: string): void {
             '',
         );
         if (!artist) artist = readArtist(record);
-        if (contentId) audioFormatsByContentId.set(contentId, qualities);
-        if (songId) audioFormatsBySongId.set(songId, qualities);
+        if (contentId) {
+          setBoundedMap(audioFormatsByContentId, contentId, qualities);
+        }
+        if (songId) setBoundedMap(audioFormatsBySongId, songId, qualities);
         if (title) {
-          audioFormatsByTrack.set(audioTrackKey(title, artist), qualities);
+          setBoundedMap(
+            audioFormatsByTrack,
+            audioTrackKey(title, artist),
+            qualities,
+          );
         }
         songs.push({ songId, contentId, title, artist, formats });
         return;
@@ -738,8 +814,8 @@ function installMainWorldBridge(token: string): void {
     const rawLrcUrl =
       typeof record.lrcUrl === 'string' ? record.lrcUrl.trim() : '';
     if (rawLrcUrl) {
-      const lrcUrl = toAbsoluteUrl(rawLrcUrl);
-      if (/^https?:\/\//i.test(lrcUrl)) {
+      const lrcUrl = normalizeAllowedResourceUrl(rawLrcUrl);
+      if (lrcUrl) {
         out.push({
           songId: scalarText(
             record.songId ??
@@ -816,7 +892,7 @@ function installMainWorldBridge(token: string): void {
               entry.lrcUrl,
             ].join('|');
             if (reportedCatalogKeys.has(key)) return false;
-            reportedCatalogKeys.add(key);
+            addBoundedSet(reportedCatalogKeys, key);
             return true;
           });
           if (fresh.length > 0) post('lyrics-catalog', fresh);
@@ -824,9 +900,11 @@ function installMainWorldBridge(token: string): void {
         return;
       }
       if (LRC_TIME_PATTERN.test(text)) {
-        const absoluteUrl = toAbsoluteUrl(rawUrl);
+        if (text.length > MAX_LYRICS_RAW_BYTES_LOCAL) return;
+        const absoluteUrl = normalizeAllowedResourceUrl(rawUrl);
+        if (!absoluteUrl) return;
         if (reportedLrcUrls.get(absoluteUrl) === text.length) return;
-        reportedLrcUrls.set(absoluteUrl, text.length);
+        setBoundedMap(reportedLrcUrls, absoluteUrl, text.length);
         post('lyrics-raw', { url: absoluteUrl, rawLrc: text });
       }
     } catch {
@@ -838,27 +916,85 @@ function installMainWorldBridge(token: string): void {
     try {
       const absoluteUrl = toAbsoluteUrl(rawUrl);
       if (isListenEndpointUrl(absoluteUrl)) return;
+      const contentType =
+        response.headers && typeof response.headers.get === 'function'
+          ? response.headers.get('content-type') || ''
+          : '';
+      const baseContentType =
+        contentType.split(';')[0]?.trim().toLowerCase() || '';
+      if (
+        /^(?:audio|video|image)\//.test(baseContentType) ||
+        baseContentType.includes('octet-stream')
+      ) {
+        return;
+      }
+      const contentLengthRaw =
+        response.headers && typeof response.headers.get === 'function'
+          ? response.headers.get('content-length')
+          : '';
+      const contentLength = contentLengthRaw
+        ? Number(contentLengthRaw)
+        : Number.NaN;
+      if (
+        Number.isFinite(contentLength) &&
+        contentLength > MAX_NETWORK_INSPECT_BYTES
+      ) {
+        return;
+      }
       let host = '';
       try {
         host = new URL(absoluteUrl).hostname.toLowerCase();
       } catch {
         host = '';
       }
-      const contentType =
-        response.headers && typeof response.headers.get === 'function'
-          ? response.headers.get('content-type') || ''
-          : '';
       const likelyJson =
         /json/i.test(contentType) || /by-songids/i.test(absoluteUrl);
       const likelyText =
         /text|json|plain|xml/i.test(contentType) ||
         host === 'd.musicapp.migu.cn';
       if (!likelyJson && !likelyText) return;
-      const clone = response.clone();
-      void clone
-        .text()
-        .then((body) => processNetworkText(absoluteUrl, body))
-        .catch(() => undefined);
+      const readBody = async (): Promise<void> => {
+        const clone = response.clone();
+        const body = clone.body;
+        if (!body || typeof body.getReader !== 'function') return;
+        const reader = body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            if (total + value.byteLength > MAX_NETWORK_INSPECT_BYTES) {
+              try {
+                await reader.cancel();
+              } catch {
+                // Ignore stream cancellation failures.
+              }
+              return;
+            }
+            chunks.push(value);
+            total += value.byteLength;
+          }
+        } finally {
+          try {
+            reader.releaseLock?.();
+          } catch {
+            // Reader may have been released by cancel().
+          }
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        processNetworkText(
+          absoluteUrl,
+          new TextDecoder('utf-8').decode(merged),
+        );
+      };
+      void readBody().catch(() => undefined);
     } catch {
       // Cloning/unreadable responses are ignored.
     }
@@ -1069,16 +1205,53 @@ function installMainWorldBridge(token: string): void {
     );
   };
 
+  const pruneMediaRefs = (): HTMLMediaElement[] => {
+    const live: HTMLMediaElement[] = [];
+    const seen = new Set<HTMLMediaElement>();
+    for (const ref of mediaRefs) {
+      try {
+        const element = ref.deref();
+        if (element && !seen.has(element)) {
+          seen.add(element);
+          live.push(element);
+        }
+      } catch {
+        // Ignore invalid/collected refs.
+      }
+    }
+    const bounded =
+      live.length > MAX_MEDIA_REFS ? live.slice(live.length - MAX_MEDIA_REFS) : live;
+    mediaRefs.length = 0;
+    for (const element of bounded) {
+      try {
+        mediaRefs.push(new WeakRef(element));
+      } catch {
+        // WeakRef should always be available in Chromium; skip if unavailable.
+      }
+    }
+    if (
+      activeMedia &&
+      (activeMedia.paused || activeMedia.ended) &&
+      !bounded.includes(activeMedia)
+    ) {
+      activeMedia = null;
+    }
+    return bounded;
+  };
+
   const getActiveMedia = (): HTMLMediaElement | null => {
-    if (activeMedia && !activeMedia.paused && !activeMedia.ended) return activeMedia;
+    const live = pruneMediaRefs();
+    if (activeMedia && !activeMedia.paused && !activeMedia.ended) {
+      return activeMedia;
+    }
     let playing: HTMLMediaElement | null = null;
-    medias.forEach((element) => {
+    live.forEach((element) => {
       if (!playing && !element.paused && !element.ended) playing = element;
     });
     if (playing) return playing;
-    if (activeMedia) return activeMedia;
+    if (activeMedia && live.includes(activeMedia)) return activeMedia;
     let fallback: HTMLMediaElement | null = null;
-    medias.forEach((element) => {
+    live.forEach((element) => {
       if (!fallback) fallback = element;
     });
     return fallback;
@@ -1163,8 +1336,14 @@ function installMainWorldBridge(token: string): void {
   };
 
   const watchMedia = (element: unknown): void => {
-    if (!isMediaElement(element) || medias.has(element)) return;
-    medias.add(element);
+    if (!isMediaElement(element) || mediaSeen.has(element)) return;
+    mediaSeen.add(element);
+    try {
+      mediaRefs.push(new WeakRef(element));
+    } catch {
+      return;
+    }
+    if (mediaRefs.length > MAX_MEDIA_REFS) pruneMediaRefs();
     for (const name of MEDIA_EVENTS) {
       try {
         element.addEventListener(name, handleMediaEvent, true);
@@ -1288,15 +1467,31 @@ function installMainWorldBridge(token: string): void {
     ],
   ];
 
+  let actionHandlersRegistered = false;
+  let actionHandlersSession: unknown = null;
   const registerActionHandlers = (): void => {
     try {
       const session = (navigator as unknown as { mediaSession?: { setActionHandler?: (action: string, handler: ((details?: unknown) => void) | null) => void } }).mediaSession;
-      if (!session || typeof session.setActionHandler !== 'function') return;
-      for (const [action, handler] of actionHandlers) {
-        session.setActionHandler(action, handler);
+      if (!session || typeof session.setActionHandler !== 'function') {
+        actionHandlersRegistered = false;
+        actionHandlersSession = null;
+        return;
       }
+      if (actionHandlersRegistered && actionHandlersSession === session) {
+        return;
+      }
+      for (const [action, handler] of actionHandlers) {
+        try {
+          session.setActionHandler(action, handler);
+        } catch {
+          // Unsupported action (for example seekto) is ignored.
+        }
+      }
+      actionHandlersRegistered = true;
+      actionHandlersSession = session;
     } catch {
-      // Unsupported action (for example seekto) is ignored.
+      actionHandlersRegistered = false;
+      actionHandlersSession = null;
     }
   };
 
@@ -1324,10 +1519,22 @@ function installMainWorldBridge(token: string): void {
         forcePosition?: unknown;
       };
       const meta = data.metadata && typeof data.metadata === 'object' ? data.metadata : null;
-      const title = meta && typeof meta.title === 'string' ? meta.title : '';
-      const artist = meta && typeof meta.artist === 'string' ? meta.artist : '';
-      const coverUrl = meta && typeof meta.coverUrl === 'string' ? meta.coverUrl : '';
-      const album = meta && typeof meta.album === 'string' ? meta.album : '咪咕音乐';
+      const title =
+        meta && typeof meta.title === 'string'
+          ? meta.title.slice(0, 200)
+          : '';
+      const artist =
+        meta && typeof meta.artist === 'string'
+          ? meta.artist.slice(0, 160)
+          : '';
+      const coverUrl =
+        meta && typeof meta.coverUrl === 'string'
+          ? meta.coverUrl.slice(0, 2048)
+          : '';
+      const album =
+        meta && typeof meta.album === 'string'
+          ? meta.album.slice(0, 120)
+          : '咪咕音乐';
       const metaKey = title ? [title, artist, coverUrl].join('\u0001') : '';
       const currentMeta = session.metadata;
       const metadataDiffersFromPage =
@@ -1565,10 +1772,33 @@ function installMainWorldBridge(token: string): void {
       audio.addEventListener('error', done, { once: true });
     });
 
-  const reloadCurrentTrackForQuality = async (preferred: ToneFlag): Promise<void> => {
-    const seq = ++reloadSeq;
+  const LOAD_TIMEOUT_MS = 8000;
+
+  const loadPlayerModelWithTimeout = async (
+    player: NonNullable<typeof cachedSdkPlayer>,
+    model: unknown,
+  ): Promise<void> => {
+    let timer: number | null = null;
+    try {
+      await Promise.race([
+        Promise.resolve().then(() => player.load(model)),
+        new Promise<never>((_, reject) => {
+          timer = window.setTimeout(() => {
+            reject(new Error('load-timeout'));
+          }, LOAD_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+  };
+
+  const performTrackReload = async (
+    preferred: ToneFlag,
+    isSuperseded: () => boolean,
+  ): Promise<void> => {
     const player = await resolveSdkPlayer();
-    if (seq !== reloadSeq) return;
+    if (isSuperseded()) return;
     if (!player) {
       post('reload-audio-result', {
         reloaded: false,
@@ -1594,17 +1824,20 @@ function installMainWorldBridge(token: string): void {
       audio && Number.isFinite(audio.currentTime) && audio.currentTime > 0
         ? audio.currentTime
         : 0;
+    const initialSrc = audio ? audio.currentSrc || audio.src || '' : '';
     const wasPlaying = audio ? !audio.paused && !audio.ended : false;
     const prevSeq = listenMediaSeq;
 
     try {
-      await player.load(model);
-    } catch {
-      if (seq !== reloadSeq) return;
+      await loadPlayerModelWithTimeout(player, model);
+    } catch (error) {
+      if (isSuperseded()) return;
       const latest = listenMediaSeq > prevSeq ? lastListenMedia : null;
+      const timedOut =
+        error instanceof Error && error.message === 'load-timeout';
       post('reload-audio-result', {
         reloaded: false,
-        reason: 'load-failed',
+        reason: timedOut ? 'timeout' : 'load-failed',
         preferred,
         requested: latest?.requested ?? lastRequestedTone,
         songUnsupported: latest?.songUnsupported ?? lastSongUnsupported,
@@ -1614,7 +1847,7 @@ function installMainWorldBridge(token: string): void {
       });
       return;
     }
-    if (seq !== reloadSeq) return;
+    if (isSuperseded()) return;
 
     const activeEl =
       (typeof player.audioEngine?.getOriginAudio === 'function'
@@ -1639,34 +1872,87 @@ function installMainWorldBridge(token: string): void {
       latest?.audioUrl ||
       (typeof currentMedia?.audioUrl === 'string' ? currentMedia.audioUrl : '') ||
       (activeEl ? activeEl.currentSrc || activeEl.src || '' : '');
+    let restartedFromStart = false;
 
     if (activeEl) {
       await waitForMetadata(activeEl, 3500);
-      if (seq !== reloadSeq) return;
-      if (savedTime > 0.5) {
-        try {
-          const dur = Number(activeEl.duration);
-          const maxSeek =
-            Number.isFinite(dur) && dur > 1 ? Math.max(0, dur - 0.5) : savedTime;
-          activeEl.currentTime = Math.min(savedTime, maxSeek);
-        } catch {
-          // Ignore seek failures if stream isn't seekable yet.
-        }
-      }
-      if (wasPlaying) {
-        try {
-          const playRes = player.play();
-          if (
-            playRes &&
-            typeof (playRes as Promise<unknown>).catch === 'function'
-          ) {
-            (playRes as Promise<unknown>).catch(() => undefined);
+      if (isSuperseded()) return;
+      try {
+        const metadataReady = activeEl.readyState >= 1;
+        const rawDuration = Number(activeEl.duration);
+        const newDuration =
+          metadataReady && Number.isFinite(rawDuration) && rawDuration > 0
+            ? rawDuration
+            : 0;
+        // Never seek blindly when metadata timed out and duration is unknown.
+        if (newDuration > 0) {
+          const isAudition = auditionsLength > 0 || auditionsRaw > 0;
+          const nearEnd =
+            savedTime > 0 && savedTime >= newDuration - 0.5;
+          if (isAudition || nearEnd) {
+            activeEl.currentTime = 0;
+            restartedFromStart = true;
+          } else if (savedTime > 0.5) {
+            activeEl.currentTime = Math.min(
+              savedTime,
+              Math.max(0, newDuration - 0.5),
+            );
           }
-        } catch {
-          // Ignore autoplay rejections.
         }
+      } catch {
+        // Ignore seek failures if stream isn't seekable yet.
       }
-      requestEmit(true);
+    }
+
+    if (wasPlaying) {
+      try {
+        const playRes = player.play();
+        if (
+          playRes &&
+          typeof (playRes as Promise<unknown>).catch === 'function'
+        ) {
+          (playRes as Promise<unknown>).catch(() => undefined);
+        }
+      } catch {
+        // Ignore autoplay rejections.
+      }
+    } else {
+      // SDK load() may auto-start playback; restore the pre-switch paused state.
+      try {
+        const pauseRes = player.pause();
+        if (
+          pauseRes &&
+          typeof (pauseRes as Promise<unknown>).catch === 'function'
+        ) {
+          (pauseRes as Promise<unknown>).catch(() => undefined);
+        }
+      } catch {
+        // Ignore pause failures.
+      }
+    }
+    requestEmit(true);
+
+    const finalSrc = activeEl ? activeEl.currentSrc || activeEl.src || '' : '';
+    const seqAdvanced = listenMediaSeq > prevSeq;
+    const srcChanged = activeEl !== null && finalSrc !== '' && finalSrc !== initialSrc;
+    const reloaded = seqAdvanced || srcChanged;
+    if (isSuperseded()) return;
+
+    if (!reloaded) {
+      post('reload-audio-result', {
+        reloaded: false,
+        reason: 'unchanged',
+        preferred,
+        requested: latest?.requested ?? lastRequestedTone,
+        songUnsupported: latest?.songUnsupported ?? lastSongUnsupported,
+        actualFormat,
+        audioUrl,
+        auditionsLength,
+        cannotCode: latest?.cannotCode ?? '',
+        dialogText: latest?.dialogText ?? '',
+        restartedFromStart,
+      });
+      return;
     }
 
     post('reload-audio-result', {
@@ -1679,15 +1965,63 @@ function installMainWorldBridge(token: string): void {
       auditionsLength,
       cannotCode: latest?.cannotCode ?? '',
       dialogText: latest?.dialogText ?? '',
+      restartedFromStart,
     });
   };
 
+  const drainReloadQueue = async (): Promise<void> => {
+    if (reloadInFlight) return;
+    reloadInFlight = true;
+    try {
+      while (pendingReloadQuality !== null) {
+        const quality = pendingReloadQuality;
+        pendingReloadQuality = null;
+        try {
+          await performTrackReload(quality, () => pendingReloadQuality !== null);
+        } catch {
+          // A reload failure is reported by performTrackReload; keep the next
+          // queued preference draining.
+        }
+      }
+    } finally {
+      reloadInFlight = false;
+      if (pendingReloadQuality !== null) void drainReloadQueue();
+    }
+  };
+
+  const reloadCurrentTrackForQuality = (preferred: ToneFlag): void => {
+    pendingReloadQuality = preferred;
+    if (!reloadInFlight) void drainReloadQueue();
+  };
+
+  const inboundRate = new Map<string, { windowStart: number; count: number }>();
+
   // Inbound messages from the isolated preload world.
   window.addEventListener('message', (event: MessageEvent) => {
+    if (event.source !== window) return;
     const data = event.data as
       | { __miguDesktopBridge?: boolean; token?: string; type?: string; payload?: unknown }
       | null;
     if (!data || data.__miguDesktopBridge !== true || data.token !== token) return;
+    if (typeof data.type !== 'string') return;
+    const inboundLimits: Record<string, number> = {
+      command: 30,
+      'media-session': 60,
+      'request-state': 10,
+      'set-audio-quality': 10,
+      'reload-audio-quality': 10,
+    };
+    if (!Object.prototype.hasOwnProperty.call(inboundLimits, data.type)) return;
+    const now = Date.now();
+    const rate = inboundRate.get(data.type);
+    const limit = inboundLimits[data.type] ?? 0;
+    if (!rate || now - rate.windowStart >= 1000) {
+      inboundRate.set(data.type, { windowStart: now, count: 1 });
+    } else if (rate.count >= limit) {
+      return;
+    } else {
+      rate.count += 1;
+    }
     if (data.type === 'command') {
       handleCommand(data.payload);
     } else if (data.type === 'media-session') {
@@ -1695,11 +2029,14 @@ function installMainWorldBridge(token: string): void {
     } else if (data.type === 'request-state') {
       requestEmit(true);
     } else if (data.type === 'set-audio-quality') {
-      preferredAudioQuality = sanitizeToneFlag(data.payload);
+      const next = normalizeToneFlag(data.payload);
+      if (next) preferredAudioQuality = next;
     } else if (data.type === 'reload-audio-quality') {
-      const next = sanitizeToneFlag(data.payload);
-      preferredAudioQuality = next;
-      void reloadCurrentTrackForQuality(next);
+      const next = normalizeToneFlag(data.payload);
+      if (next) {
+        preferredAudioQuality = next;
+        reloadCurrentTrackForQuality(next);
+      }
     }
   });
 
@@ -1714,8 +2051,19 @@ function installMainWorldBridge(token: string): void {
     try {
       const target = document.documentElement || document;
       if (typeof MutationObserver === 'function' && target) {
+        let mediaScanTimer: number | null = null;
+        let lastMediaScanAt = Date.now();
+        const scheduleMediaScan = (): void => {
+          if (mediaScanTimer !== null) return;
+          const wait = Math.max(0, 200 - (Date.now() - lastMediaScanAt));
+          mediaScanTimer = window.setTimeout(() => {
+            mediaScanTimer = null;
+            lastMediaScanAt = Date.now();
+            scanMedia();
+          }, wait);
+        };
         const observer = new MutationObserver(() => {
-          scanMedia();
+          scheduleMediaScan();
         });
         observer.observe(target, { childList: true, subtree: true });
       }
@@ -1776,9 +2124,12 @@ function isRawSnapshot(value: unknown): value is RawMediaSnapshot {
     typeof raw.isPlaying === 'boolean' &&
     typeof raw.currentTime === 'number' &&
     Number.isFinite(raw.currentTime) &&
+    raw.currentTime >= 0 &&
     typeof raw.duration === 'number' &&
     Number.isFinite(raw.duration) &&
-    typeof raw.mediaSrc === 'string'
+    raw.duration >= 0 &&
+    typeof raw.mediaSrc === 'string' &&
+    raw.mediaSrc.length <= 4096
   );
 }
 
@@ -1849,9 +2200,37 @@ function sendMediaSessionUpdate(
 function handleRawSnapshot(snapshot: RawMediaSnapshot): void {
   lastRawSnapshot = snapshot;
   const state = derivePlaybackState(snapshot);
+  const trackKey = `${state.title.trim().replace(/\s+/g, ' ').toLowerCase()}\u0001${state.artist
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()}`;
+  const mediaSrc = snapshot.mediaSrc || '';
+  const trackChanged =
+    lastQualityTrackKey !== '' && trackKey !== lastQualityTrackKey;
+  const mediaChanged =
+    lastQualityMediaSrc !== '' &&
+    mediaSrc !== '' &&
+    mediaSrc !== lastQualityMediaSrc;
+  const recentlyFromListenMedia =
+    lastListenMediaAt > 0 && Date.now() - lastListenMediaAt < 15_000;
+  let actualStateChanged = false;
+  if (trackChanged || (mediaChanged && !recentlyFromListenMedia)) {
+    // New track or materially different stream: stale server actual-quality
+    // metadata must not leak onto the next payload.
+    serverActualAudioQuality = null;
+    lastListenAuditionsLength = 0;
+    lastListenSongUnsupported = false;
+    actualStateChanged = true;
+  }
+  if (trackKey !== lastQualityTrackKey) lastQualityTrackKey = trackKey;
+  if (mediaSrc !== lastQualityMediaSrc) lastQualityMediaSrc = mediaSrc;
   const inferredQuality = inferActualQualityFromMediaUrl(snapshot.mediaSrc);
   if (inferredQuality !== inferredActualAudioQuality) {
     inferredActualAudioQuality = inferredQuality;
+    actualStateChanged = true;
+  }
+  if (actualStateChanged) {
+    applyAudioQualityButtonState();
     renderAudioQualityPopoverIfOpen();
   }
   sendMediaSessionUpdate(state, snapshot.hasMedia);
@@ -1969,8 +2348,19 @@ function handleBridgeAction(payload: unknown): void {
   }
 }
 
+function isAllowedBridgePage(): boolean {
+  try {
+    return (
+      location.protocol === 'https:' &&
+      isAllowedBridgePageHostname(location.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function injectMainWorldBridge(): void {
-  if (injected) return;
+  if (injected || !isAllowedBridgePage()) return;
   injected = true;
   const script = `(${installMainWorldBridge.toString()})(${JSON.stringify(TOKEN)});`;
   try {
@@ -1989,19 +2379,38 @@ interface LyricsCatalogEntry {
   lrcUrl: string;
 }
 
-const lyricsCatalogById = new Map<string, string>();
-const lyricsCatalogByTrack = new Map<string, string>();
-const lyricsCatalogByTitle = new Map<string, Set<string>>();
-const lyricsRawByUrl = new Map<string, string>();
-const audioCatalogByTrack = new Map<string, ExtractedAudioFormats>();
-const audioCatalogBySongId = new Map<string, ExtractedAudioFormats>();
-const audioCatalogByContentId = new Map<string, ExtractedAudioFormats>();
-const audioCatalogByTitle = new Map<string, ExtractedAudioFormats[]>();
+const lyricsCatalogById = new BoundedCache<string, LyricsCatalogEntry>(
+  CATALOG_CACHE_LIMIT,
+);
+const lyricsCatalogByTrack = new BoundedCache<string, string>(
+  CATALOG_CACHE_LIMIT,
+);
+const lyricsCatalogByTitle = new BoundedCache<string, BoundedSet<string>>(
+  CATALOG_CACHE_LIMIT,
+);
+const lyricsRawByUrl = new BoundedCache<string, string>(
+  LYRICS_RAW_CACHE_LIMIT,
+);
+const audioCatalogByTrack = new BoundedCache<string, ExtractedAudioFormats>(
+  CATALOG_CACHE_LIMIT,
+);
+const audioCatalogBySongId = new BoundedCache<string, ExtractedAudioFormats>(
+  CATALOG_CACHE_LIMIT,
+);
+const audioCatalogByContentId = new BoundedCache<string, ExtractedAudioFormats>(
+  CATALOG_CACHE_LIMIT,
+);
+const audioCatalogByTitle = new BoundedCache<string, ExtractedAudioFormats[]>(
+  AUDIO_TITLE_CACHE_LIMIT,
+);
 let inferredActualAudioQuality: AudioQuality | null = null;
 let serverActualAudioQuality: AudioQuality | null = null;
 let lastListenAuditionsLength = 0;
 let lastListenSongUnsupported = false;
 let persistedSongId = '';
+let lastQualityTrackKey = '';
+let lastQualityMediaSrc = '';
+let lastListenMediaAt = 0;
 let activeLyricsTitle = '';
 let activeLyricsArtist = '';
 let lastBridgeLyricsSignature = '';
@@ -2020,16 +2429,31 @@ function lyricsTrackLookupKey(title: string, artist: string): string {
   return `${normalizeLyricsLookup(title)}\u0001${normalizeLyricsLookup(artist)}`;
 }
 
+function entryMatchesTrack(
+  entry: { title: string; artist: string },
+  title: string,
+  artist: string,
+  normalize: (value: string) => string,
+): boolean {
+  const entryTitle = normalize(entry.title);
+  const currentTitle = normalize(title);
+  if (!entryTitle || !currentTitle || entryTitle !== currentTitle) return false;
+  const entryArtist = normalize(entry.artist);
+  const currentArtist = normalize(artist);
+  if (!entryArtist || !currentArtist) return true;
+  return (
+    entryArtist === currentArtist ||
+    entryArtist.includes(currentArtist) ||
+    currentArtist.includes(entryArtist)
+  );
+}
+
 function normalizeLyricsResourceUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
   try {
-    const parsed = new URL(trimmed, location.href);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-    if (host !== 'migu.cn' && !host.endsWith('.migu.cn')) return '';
-    return parsed.href;
+    return normalizeMiguLyricsUrl(new URL(trimmed, location.href).href);
   } catch {
     return '';
   }
@@ -2080,9 +2504,17 @@ function artistFromRecord(record: Record<string, unknown>): string {
 
 function storeLyricsCatalogEntry(entry: LyricsCatalogEntry): boolean {
   let changed = false;
-  if (entry.songId && lyricsCatalogById.get(entry.songId) !== entry.lrcUrl) {
-    lyricsCatalogById.set(entry.songId, entry.lrcUrl);
-    changed = true;
+  if (entry.songId) {
+    const existing = lyricsCatalogById.get(entry.songId);
+    if (
+      !existing ||
+      existing.lrcUrl !== entry.lrcUrl ||
+      existing.title !== entry.title ||
+      existing.artist !== entry.artist
+    ) {
+      lyricsCatalogById.set(entry.songId, { ...entry });
+      changed = true;
+    }
   }
   if (entry.title && entry.artist) {
     const key = lyricsTrackLookupKey(entry.title, entry.artist);
@@ -2095,7 +2527,7 @@ function storeLyricsCatalogEntry(entry: LyricsCatalogEntry): boolean {
     const titleKey = normalizeLyricsLookup(entry.title);
     let urls = lyricsCatalogByTitle.get(titleKey);
     if (!urls) {
-      urls = new Set<string>();
+      urls = new BoundedSet<string>(32);
       lyricsCatalogByTitle.set(titleKey, urls);
     }
     if (!urls.has(entry.lrcUrl)) {
@@ -2183,43 +2615,57 @@ function getEffectiveActualAudioQuality(): AudioQuality | null {
 }
 
 function handleListenMediaMessage(payload: unknown): void {
-  if (!payload || typeof payload !== 'object') return;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
   const record = payload as Record<string, unknown>;
+  const audioUrl =
+    typeof record.audioUrl === 'string' && record.audioUrl.length <= 4096
+      ? record.audioUrl
+      : '';
   const actual = isValidAudioQuality(record.actualFormat)
     ? record.actualFormat
-    : typeof record.audioUrl === 'string'
-      ? inferActualQualityFromMediaUrl(record.audioUrl)
+    : audioUrl
+      ? inferActualQualityFromMediaUrl(audioUrl)
       : null;
   serverActualAudioQuality = actual;
   const auditions = Number(record.auditionsLength);
   lastListenAuditionsLength =
     Number.isFinite(auditions) && auditions > 0 ? Math.round(auditions) : 0;
   lastListenSongUnsupported = record.songUnsupported === true;
+  lastListenMediaAt = Date.now();
   applyAudioQualityButtonState();
   renderAudioQualityPopoverIfOpen();
 }
 
 function handleReloadAudioResultMessage(payload: unknown): void {
-  if (!payload || typeof payload !== 'object') return;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
   const record = payload as Record<string, unknown>;
   const preferred = sanitizeAudioQuality(record.preferred ?? preferredAudioQuality);
   const requested = sanitizeAudioQuality(record.requested ?? preferred);
   const prefMeta = getAudioQualityMeta(preferred);
   const reloaded = record.reloaded === true;
   const songUnsupported = record.songUnsupported === true;
+  const audioUrl =
+    typeof record.audioUrl === 'string' && record.audioUrl.length <= 4096
+      ? record.audioUrl
+      : '';
   const actual = isValidAudioQuality(record.actualFormat)
     ? record.actualFormat
-    : typeof record.audioUrl === 'string'
-      ? inferActualQualityFromMediaUrl(record.audioUrl)
+    : audioUrl
+      ? inferActualQualityFromMediaUrl(audioUrl)
       : getEffectiveActualAudioQuality();
   const auditions = Number(record.auditionsLength);
   const auditionsLength =
     Number.isFinite(auditions) && auditions > 0 ? Math.round(auditions) : 0;
-  const dialogText = typeof record.dialogText === 'string' ? record.dialogText.trim() : '';
+  const dialogText =
+    typeof record.dialogText === 'string'
+      ? record.dialogText.trim().slice(0, 500)
+      : '';
+  const restartedFromStart = record.restartedFromStart === true;
 
   if (actual) serverActualAudioQuality = actual;
   lastListenAuditionsLength = auditionsLength;
   lastListenSongUnsupported = songUnsupported;
+  lastListenMediaAt = Date.now();
   applyAudioQualityButtonState();
   renderAudioQualityPopoverIfOpen();
 
@@ -2227,6 +2673,11 @@ function handleReloadAudioResultMessage(payload: unknown): void {
     const reason = typeof record.reason === 'string' ? record.reason : '';
     if (reason === 'no-track') {
       showAudioQualityToast(`已设为默认音质：${prefMeta.label}`);
+    } else if (reason === 'timeout') {
+      showAudioQualityToast(
+        `切换为${prefMeta.label}超时，已保留当前播放；切歌或重播后生效`,
+        3600,
+      );
     } else if (reason === 'load-failed') {
       showAudioQualityToast(
         dialogText
@@ -2243,7 +2694,11 @@ function handleReloadAudioResultMessage(payload: unknown): void {
   if (actual && isLowerAudioQuality(actual, requested)) {
     const actualMeta = getAudioQualityMeta(actual);
     showAudioQualityToast(
-      `当前账号暂无${prefMeta.label}（${prefMeta.badge}）权限，已自动降级为${actualMeta.label}`,
+      `当前账号暂无${prefMeta.label}（${prefMeta.badge}）权限，已自动降级为${actualMeta.label}${
+        restartedFromStart && auditionsLength > 0
+          ? '，试听版已从头播放'
+          : ''
+      }`,
       3800,
     );
     return;
@@ -2252,7 +2707,11 @@ function handleReloadAudioResultMessage(payload: unknown): void {
   if (songUnsupported && actual) {
     const actualMeta = getAudioQualityMeta(actual);
     showAudioQualityToast(
-      `当前歌曲暂不支持${prefMeta.label}，已播放${actualMeta.label}`,
+      `当前歌曲暂不支持${prefMeta.label}，已播放${actualMeta.label}${
+        restartedFromStart && auditionsLength > 0
+          ? '，试听版已从头播放'
+          : ''
+      }`,
       3200,
     );
     return;
@@ -2261,12 +2720,18 @@ function handleReloadAudioResultMessage(payload: unknown): void {
   const displayMeta = actual ? getAudioQualityMeta(actual) : prefMeta;
   if (auditionsLength > 0) {
     showAudioQualityToast(
-      `已切换为${displayMeta.label}（当前账号仅支持 ${auditionsLength} 秒试听）`,
+      restartedFromStart
+        ? `已切换为${displayMeta.label}，试听版已从头播放`
+        : `已切换为${displayMeta.label}（当前账号仅支持 ${auditionsLength} 秒试听）`,
       3600,
     );
     return;
   }
-  showAudioQualityToast(`已实时切换为${displayMeta.label}`);
+  showAudioQualityToast(
+    restartedFromStart
+      ? `已切换为${displayMeta.label}，已从头播放`
+      : `已实时切换为${displayMeta.label}`,
+  );
 }
 
 function handleAudioCatalogMessage(payload: unknown): void {
@@ -2279,13 +2744,18 @@ function handleAudioCatalogMessage(payload: unknown): void {
 }
 
 function getCurrentAudioCatalogEntry(): ExtractedAudioFormats | null {
-  if (persistedSongId) {
-    const bySongId = audioCatalogBySongId.get(persistedSongId);
-    if (bySongId) return bySongId;
-  }
   const title = currentState.title.trim();
   const artist = currentState.artist.trim();
   if (!title) return null;
+  if (persistedSongId) {
+    const bySongId = audioCatalogBySongId.get(persistedSongId);
+    if (
+      bySongId &&
+      entryMatchesTrack(bySongId, title, artist, normalizeAudioLookup)
+    ) {
+      return bySongId;
+    }
+  }
   const exact = audioCatalogByTrack.get(audioTrackLookupKey(title, artist));
   if (exact) return exact;
   const sameTitle = audioCatalogByTitle.get(normalizeAudioLookup(title));
@@ -2320,13 +2790,20 @@ function handleLyricsCatalogMessage(payload: unknown): void {
 }
 
 function handleLyricsRawMessage(payload: unknown): void {
-  if (!payload || typeof payload !== 'object') return;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
   const record = payload as Record<string, unknown>;
   const rawLrc =
-    typeof record.rawLrc === 'string' ? record.rawLrc.slice(0, 300_000) : '';
+    typeof record.rawLrc === 'string' ? record.rawLrc : '';
   if (!rawLrc.trim()) return;
+  if (
+    rawLrc.length > MAX_LYRICS_RAW_BYTES ||
+    new TextEncoder().encode(rawLrc).byteLength > MAX_LYRICS_RAW_BYTES
+  ) {
+    return;
+  }
   const url = normalizeLyricsResourceUrl(record.url);
-  if (url) lyricsRawByUrl.set(url, rawLrc);
+  if (!url) return;
+  lyricsRawByUrl.set(url, rawLrc);
   pendingRawLyrics = { url, rawLrc, at: Date.now() };
   handleLyricsDataChanged();
 }
@@ -2334,7 +2811,12 @@ function handleLyricsRawMessage(payload: unknown): void {
 function resolveCatalogLyricsUrl(title: string, artist: string): string {
   if (persistedSongId) {
     const byId = lyricsCatalogById.get(persistedSongId);
-    if (byId) return byId;
+    if (
+      byId &&
+      entryMatchesTrack(byId, title, artist, normalizeLyricsLookup)
+    ) {
+      return byId.lrcUrl;
+    }
   }
   const exact = lyricsCatalogByTrack.get(lyricsTrackLookupKey(title, artist));
   if (exact) return exact;
@@ -2373,6 +2855,7 @@ function attemptSendLyrics(allowEmpty: boolean): boolean {
       if (!lrcUrl && pendingRawLyrics.url) lrcUrl = pendingRawLyrics.url;
     }
   }
+  if (!lrcUrl) rawLrc = '';
 
   if (!lrcUrl && !rawLrc && !allowEmpty) return false;
   const payload: BridgeLyricsPayload = {
@@ -2550,7 +3033,7 @@ function scanPersistedLyricsState(force = false): void {
       };
       walk(parsed, 0, '');
     }
-    if (currentId) persistedSongId = currentId;
+    persistedSongId = currentId;
     if (changed || persistedSongId !== previousSongId) {
       handleLyricsDataChanged();
     }
@@ -2615,9 +3098,47 @@ function ensureClientLinkHideStyle(): void {
   }
 }
 
+const MAIN_WORLD_MESSAGE_RATE_LIMITS: Record<string, number> = {
+  ready: 5,
+  state: 120,
+  action: 30,
+  'lyrics-catalog': 20,
+  'lyrics-raw': 10,
+  'audio-catalog': 20,
+  'listen-media': 10,
+  'reload-audio-result': 20,
+};
+const mainWorldMessageRate = new Map<
+  string,
+  { windowStart: number; count: number }
+>();
+
+function allowMainWorldMessage(type: string): boolean {
+  if (!Object.prototype.hasOwnProperty.call(MAIN_WORLD_MESSAGE_RATE_LIMITS, type)) {
+    return false;
+  }
+  const limit = MAIN_WORLD_MESSAGE_RATE_LIMITS[type];
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) {
+    return false;
+  }
+  const now = Date.now();
+  const entry = mainWorldMessageRate.get(type);
+  if (!entry || now - entry.windowStart >= 1000) {
+    mainWorldMessageRate.set(type, { windowStart: now, count: 1 });
+    return true;
+  }
+  if (entry.count >= limit) return false;
+  entry.count += 1;
+  return true;
+}
+
 window.addEventListener('message', (event: MessageEvent) => {
+  if (event.source !== window) return;
   const data = event.data as MainWorldMessage | null;
   if (!data || data.__miguDesktopBridge !== true || data.token !== TOKEN) return;
+  if (typeof data.type !== 'string' || !allowMainWorldMessage(data.type)) {
+    return;
+  }
   switch (data.type) {
     case 'ready':
       sendMediaSessionUpdate(currentState, lastRawSnapshot?.hasMedia === true);
@@ -3072,6 +3593,8 @@ const FOOTER_CONTROLS_CSS = `
 
 let lyricsVisible = false;
 let preferredAudioQuality: AudioQuality = 'PQ';
+let pendingLocalAudioQuality: AudioQuality | null = null;
+let localAudioQualitySeq = 0;
 let audioToastTimer: number | null = null;
 let audioPopoverDismissBound = false;
 
@@ -3389,7 +3912,9 @@ async function selectAudioQuality(raw: AudioQuality): Promise<void> {
   const previous = preferredAudioQuality;
   closeAudioQualityPopover();
   if (next === previous) return;
+  const seq = ++localAudioQualitySeq;
   preferredAudioQuality = next;
+  pendingLocalAudioQuality = next;
   applyAudioQualityButtonState();
   sendToMainWorld('reload-audio-quality', next);
   if (lastRawSnapshot?.hasMedia) {
@@ -3398,11 +3923,16 @@ async function selectAudioQuality(raw: AudioQuality): Promise<void> {
   try {
     await ipcRenderer.invoke(IPC.BridgeSetAudioQuality, next);
   } catch {
-    if (preferredAudioQuality === next) {
+    if (seq === localAudioQualitySeq && preferredAudioQuality === next) {
       preferredAudioQuality = previous;
+      pendingLocalAudioQuality = null;
       applyAudioQualityButtonState();
       sendToMainWorld('set-audio-quality', previous);
       showAudioQualityToast('音质设置保存失败，请重试');
+    }
+  } finally {
+    if (seq === localAudioQualitySeq && pendingLocalAudioQuality === next) {
+      pendingLocalAudioQuality = null;
     }
   }
 }
@@ -3709,6 +4239,10 @@ ipcRenderer.on(IPC.EventLyricsVisibilityChanged, (_event, raw: unknown) => {
 
 ipcRenderer.on(IPC.EventAudioQualityChanged, (_event, raw: unknown) => {
   const next = sanitizeAudioQuality(raw);
+  if (pendingLocalAudioQuality !== null && next !== pendingLocalAudioQuality) {
+    // Ignore a delayed echo from an older rapid selection (A -> B race).
+    return;
+  }
   const changed = next !== preferredAudioQuality;
   preferredAudioQuality = next;
   applyAudioQualityButtonState();
@@ -3718,40 +4252,43 @@ ipcRenderer.on(IPC.EventAudioQualityChanged, (_event, raw: unknown) => {
   }
 });
 
-// ~2s calibration keeps Windows SMTC timeline state aligned with the real
-// media position for taskbar lyric integrations such as ANYNC/TaskbarLyrics.
-window.setInterval(() => {
-  if (currentState.isPlaying && lastRawSnapshot?.hasMedia) {
-    sendMediaSessionUpdate(currentState, true, true);
-  }
-}, 2000);
-
-observeDomMetadata();
-ensureClientLinkHideStyle();
-ensureSettingsGearButton();
-ensureFooterControls();
-ensureNavigationControls();
-requestNavigationState();
-void ipcRenderer
-  .invoke(IPC.BridgeGetLyricsVisible)
-  .then((value: unknown) => {
-    if (typeof value === 'boolean') {
-      lyricsVisible = value;
-      applyLyricsButtonState();
+if (isAllowedBridgePage()) {
+  // ~2s calibration keeps Windows SMTC timeline state aligned with the real
+  // media position for taskbar lyric integrations such as ANYNC/TaskbarLyrics.
+  window.setInterval(() => {
+    if (currentState.isPlaying && lastRawSnapshot?.hasMedia) {
+      sendMediaSessionUpdate(currentState, true, true);
     }
-  })
-  .catch(() => undefined);
-void ipcRenderer
-  .invoke(IPC.BridgeGetAudioQuality)
-  .then((value: unknown) => {
-    preferredAudioQuality = sanitizeAudioQuality(value);
-    applyAudioQualityButtonState();
-    sendToMainWorld('set-audio-quality', preferredAudioQuality);
-    renderAudioQualityPopoverIfOpen();
-  })
-  .catch(() => undefined);
-scanPersistedLyricsState(true);
-window.setTimeout(() => {
+  }, 2000);
+
+  observeDomMetadata();
+  ensureClientLinkHideStyle();
+  ensureSettingsGearButton();
+  ensureFooterControls();
+  ensureNavigationControls();
+  requestNavigationState();
+  void ipcRenderer
+    .invoke(IPC.BridgeGetLyricsVisible)
+    .then((value: unknown) => {
+      if (typeof value === 'boolean') {
+        lyricsVisible = value;
+        applyLyricsButtonState();
+      }
+    })
+    .catch(() => undefined);
+  void ipcRenderer
+    .invoke(IPC.BridgeGetAudioQuality)
+    .then((value: unknown) => {
+      if (localAudioQualitySeq > 0 || pendingLocalAudioQuality !== null) return;
+      preferredAudioQuality = sanitizeAudioQuality(value);
+      applyAudioQualityButtonState();
+      sendToMainWorld('set-audio-quality', preferredAudioQuality);
+      renderAudioQualityPopoverIfOpen();
+    })
+    .catch(() => undefined);
   scanPersistedLyricsState(true);
-}, 1600);
-injectMainWorldBridge();
+  window.setTimeout(() => {
+    scanPersistedLyricsState(true);
+  }, 1600);
+  injectMainWorldBridge();
+}

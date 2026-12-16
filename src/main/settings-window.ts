@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { BrowserWindow, type WebContents } from 'electron';
+import { BrowserWindow, screen, type WebContents } from 'electron';
+import {
+  SETTINGS_WINDOW_WIDTH,
+  computeSettingsWindowHeight,
+} from '../shared/window-sizing';
 
 export interface SettingsWindowOptions {
   preloadPath: string;
@@ -27,14 +31,17 @@ export class SettingsWindowController {
 
   private ensureWindow(): BrowserWindow {
     if (this.win && !this.win.isDestroyed()) return this.win;
+    const height = computeSettingsWindowHeight(
+      screen.getPrimaryDisplay().workAreaSize.height,
+    );
 
     const win = new BrowserWindow({
-      width: 640,
-      height: 680,
-      minWidth: 640,
-      maxWidth: 640,
-      minHeight: 680,
-      maxHeight: 680,
+      width: SETTINGS_WINDOW_WIDTH,
+      height,
+      minWidth: SETTINGS_WINDOW_WIDTH,
+      maxWidth: SETTINGS_WINDOW_WIDTH,
+      minHeight: height,
+      maxHeight: height,
       resizable: false,
       maximizable: false,
       minimizable: true,

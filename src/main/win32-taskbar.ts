@@ -163,11 +163,13 @@ function toInteger(value: unknown): number {
  * Loaded lazily and wrapped so a missing/incompatible native addon never
  * crashes the app.
  */
-export function createKoffiWin32Native(): Win32TaskbarNative | null {
+export function createKoffiWin32Native(
+  koffiOverride?: unknown,
+): Win32TaskbarNative | null {
   if (process.platform !== 'win32') return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const koffi = require('koffi') as KoffiModule;
+    const koffi = (koffiOverride ?? require('koffi')) as KoffiModule;
     const user32 = koffi.load('user32.dll');
     const RECT = koffi.struct('RECT', {
       left: 'long',
@@ -303,10 +305,20 @@ export function createKoffiWin32Native(): Win32TaskbarNative | null {
           }
           return {
             dispose: () => {
+              let unhooked = false;
               try {
-                UnhookWinEvent(hook);
-              } catch {
-                // Ignore unhook failure.
+                unhooked = Boolean(UnhookWinEvent(hook));
+              } catch (error) {
+                console.warn(
+                  '[MiguDesktop] Failed to unhook WinEvent callback:',
+                  error instanceof Error ? error.message : error,
+                );
+              }
+              if (!unhooked) {
+                console.warn(
+                  '[MiguDesktop] UnhookWinEvent failed; keeping WinEvent callback registered to avoid a dangling native callback pointer.',
+                );
+                return;
               }
               try {
                 koffi.unregister(callbackPtr);
@@ -362,7 +374,11 @@ export function createKoffiWin32Native(): Win32TaskbarNative | null {
       },
     };
     return native;
-  } catch {
+  } catch (error) {
+    console.warn(
+      '[MiguDesktop] Failed to initialize koffi Win32 taskbar backend:',
+      error instanceof Error ? error.message : error,
+    );
     return null;
   }
 }

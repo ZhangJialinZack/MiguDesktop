@@ -78,31 +78,47 @@ Create a reproducible Node script `scripts/generate-icons.mjs` (using pure Node 
 │   └── thumbar-*.png
 ├── scripts/
 │   ├── generate-icons.mjs
-│   └── build.mjs
+│   ├── build.mjs
+│   ├── dev.mjs
+│   └── after-pack.cjs
 ├── src/
 │   ├── shared/
 │   │   ├── types.ts              # Settings, PlaybackState, ShortcutAction, UpdateState, WindowBounds
 │   │   ├── defaults.ts           # Default settings, shortcuts, bounds constants
 │   │   ├── ipc.ts                # Strongly-typed IPC channel constants
+│   │   ├── audio-quality.ts      # Four-tier audio quality metadata/parsing/rewrite helpers
+│   │   ├── lrc-parser.ts         # LRC parser & active-line lookup
+│   │   ├── bounded-cache.ts      # FIFO/LRU-style bounded cache/set helpers
+│   │   ├── security-policy.ts    # Permission policy, HTTPS lyrics URL/redirect/stream limit helpers
+│   │   ├── window-sizing.ts      # Settings window height clamping helper
 │   │   └── url-policy.ts         # Pure URL classification (v5 migu-internal / auth-popup / external / unsafe)
 │   ├── main/
 │   │   ├── index.ts              # App lifecycle, single-instance lock, --hidden startup
 │   │   ├── config-store.ts       # Typed atomic JSON config store in userData/settings.json
+│   │   ├── display.ts            # Display lookup adapter for window bounds
 │   │   ├── window-bounds.ts      # Pure display clamping & bounds validation
-│   │   ├── main-window.ts        # Main Window creation, web session, context menu, Thumbar
+│   │   ├── main-window.ts        # Main Window creation, auth child windows, context menu, Thumbar
 │   │   ├── mini-player-window.ts # Frameless always-on-top Mini Player window
 │   │   ├── settings-window.ts    # Standalone Settings Window
+│   │   ├── lyrics-window.ts      # Floating/taskbar desktop lyrics window controller
+│   │   ├── win32-taskbar.ts      # Route A Win32 taskbar keepalive (koffi WinEvent hooks)
 │   │   ├── tray-manager.ts       # System Tray icon, tooltip, single-click, context menu
 │   │   ├── shortcut-manager.ts   # Global Shortcuts registration, validation, conflict reporting
 │   │   ├── startup-manager.ts    # Windows Launch at Startup (--hidden)
 │   │   ├── updater-manager.ts    # GitHub Releases + electron-updater + browser fallback
+│   │   ├── updater-utils.ts      # Pure updater parsing/version helpers
 │   │   └── ipc-handlers.ts       # Main-process IPC wiring
 │   ├── preload/
 │   │   ├── migu-selectors.ts     # Isolated Migu DOM selector & metadata extraction adapter
-│   │   ├── migu-bridge.ts        # Layered Player Bridge (HTMLMediaElement + MediaSession + adapter)
+│   │   ├── migu-bridge.ts        # Layered Player Bridge + audio-quality/lyrics footer controls
 │   │   ├── mini-player-preload.ts
+│   │   ├── lyrics-preload.ts
 │   │   └── settings-preload.ts
 │   └── renderer/
+│       ├── lyrics/
+│       │   ├── index.html
+│       │   ├── styles.css
+│       │   └── main.ts
 │       ├── mini-player/
 │       │   ├── index.html
 │       │   ├── styles.css
@@ -112,12 +128,20 @@ Create a reproducible Node script `scripts/generate-icons.mjs` (using pure Node 
 │           ├── styles.css
 │           └── main.ts
 ├── tests/
-│   ├── window-bounds.test.ts
+│   ├── after-pack.test.ts
+│   ├── audio-quality.test.ts
+│   ├── bounded-cache.test.ts
 │   ├── config-store.test.ts
-│   ├── shortcut-manager.test.ts
-│   ├── url-policy.test.ts
+│   ├── lrc-parser.test.ts
 │   ├── migu-selectors.test.ts
-│   └── updater-utils.test.ts
+│   ├── security-policy.test.ts
+│   ├── shortcut-manager.test.ts
+│   ├── updater-manager.test.ts
+│   ├── updater-utils.test.ts
+│   ├── url-policy.test.ts
+│   ├── win32-taskbar.test.ts
+│   ├── window-bounds.test.ts
+│   └── window-sizing.test.ts
 ├── electron-builder.yml
 ├── package.json
 ├── tsconfig.json
@@ -131,7 +155,7 @@ Create a reproducible Node script `scripts/generate-icons.mjs` (using pure Node 
 ### 5.1 Main Window & Web Integration (`src/main/main-window.ts`, `src/shared/url-policy.ts`)
 1. **Pure Official Web UI**:
    - Loads `https://music.migu.cn/` directly in the **Main Window**.
-   - Standard Windows native frame (`frame: true`), `Menu.setApplicationMenu(null)` globally and `win.setMenu(null)` on every window so there is **no menu bar** and pressing `Alt` does **not** pop up a menu.
+   - Clean integrated title bar: `titleBarStyle: 'hidden'` + transparent `titleBarOverlay` (`color: '#FFFFFF00'`, `symbolColor: '#4E5969'`, `height: 36`) keeps native Windows minimize/maximize/close controls while removing the legacy title/menu bar; `Menu.setApplicationMenu(null)` globally and `win.setMenu(null)` on every window so pressing `Alt` does **not** pop up a menu.
    - Use a realistic Chromium desktop User-Agent (strip `Electron/x.x.x` and `MiguDesktop/x.x.x` tokens so Migu web never rejects the browser or renders degraded fallback pages).
    - Persistent default session (`persist:migu` or default `userData` session) so user cookies, login state, playlists, and volume preferences survive restarts.
 2. **Window Bounds & Custom Size (`src/main/window-bounds.ts`)**:
@@ -145,7 +169,7 @@ Create a reproducible Node script `scripts/generate-icons.mjs` (using pure Node 
      - `migu-internal`: Strictly limited to the **Main Window v5 SPA** — hostname must be exactly `music.migu.cn` (case-insensitive), pathname must be `/` (seed entry redirects `301` to `/v5/`), `/v5`, or `/v5/...`, and the URL must not target `#/download/client` (including query variants such as `#/download/client?...` and subpaths such as `#/download/client/pc`) or its direct `/v5/download/client` path equivalents. Only these URLs may be loaded in the **Main Window**, where the Player Bridge preload is always attached.
      - `external`: Every other `http:` / `https:` URL — including all non-v5 `*.migu.cn` hosts/pages (`h5.nf.migu.cn`, `kf.migu.cn`, `pbs.migu.cn`, `www.migu.cn`, `music.migu.cn/v3/...`, old/player pages) and the excluded `music.migu.cn/v5/#/download/client` page, as well as all third-party domains. Never navigate the Main Window to these URLs; deny the in-app popup / prevent main-frame navigation and open the URL in the system default browser via `shell.openExternal(url)`.
      - `unsafe`: Non-`http:`/`https:` schemes (`javascript:`, `file:`, `data:`, `mailto:`, `ftp:`, `about:`, etc.) and invalid URLs → block (`preventDefault` / deny).
-   - `handleWindowOpen`, `will-navigate`, and `will-redirect` (main frame only) enforce the same policy; an attempted in-page hash navigation to the excluded download-client route is intercepted, opened externally, and the Main Window is restored to the last safe v5 route. Initial `https://music.migu.cn/` → `301` → `https://music.migu.cn/v5/` loads normally, and the Main Window must never be hijacked away from the v5 SPA.
+   - `handleWindowOpen`, `will-navigate`, and `will-redirect` (main frame only) enforce the same policy; `auth-popup` URLs intercepted during Main Window navigation/redirect are prevented and handed to a controlled auth child window. Auth child windows have no bridge preload, allow only official auth/Migu pages, reject unsafe protocols, send third-party URLs to the system browser, and apply the same guard to both `will-navigate` and `will-redirect`. An attempted in-page hash navigation to the excluded download-client route is intercepted, opened externally, and the Main Window is restored to the last safe v5 route. Initial `https://music.migu.cn/` → `301` → `https://music.migu.cn/v5/` loads normally, and the Main Window must never be hijacked away from the v5 SPA.
 4. **Right-Click Context Menu**:
    - On the **Main Window**, show a concise native context menu:
      - If text selected or editable input focused: `复制`, `粘贴`, `全选`, separator.
@@ -174,13 +198,15 @@ Create a reproducible Node script `scripts/generate-icons.mjs` (using pure Node 
 ### 5.2 Layered Player Bridge & System Media Controls (`src/preload/migu-bridge.ts`, `src/preload/migu-selectors.ts`)
 1. **Security & Isolation**:
    - `contextIsolation: true`, `nodeIntegration: false`. Never expose Node/Electron APIs to `window` on `music.migu.cn`.
+   - Main session permission handlers default-deny all renderer permission requests; only `fullscreen` / `mediaKeySystem` are allowed, and only when both the requesting frame URL and the top-level WebContents URL are `https://music.migu.cn` (preventing third-party iframe privilege inheritance).
+   - The isolated preload verifies `location.hostname === 'music.migu.cn'` before injecting the main-world bridge or mounting UI controls; main-world/isolated `message` listeners require `event.source === window`, the per-session token, a message-type whitelist, and bounded rates/payload sizes.
 2. **Layer 1 — Standard Audio & MediaSession Observation**:
    - Observe active `<audio>` / `<video>` elements (also hook `HTMLMediaElement.prototype.play` / `Audio` constructor safely via injected main-world bridge script or DOM observer so detached `new Audio()` instances used by web players are ALSO captured!).
    - Important: Many Chinese web music players (including Howler.js / custom audio managers) play via `new Audio()` **not attached to the DOM**! Therefore, the bridge MUST observe both DOM `<audio>` tags AND `HTMLMediaElement.prototype` playback events (via an isolated main-world bridge messaging via `window.postMessage` with a per-session secret token to the preload script, or cleanly via `webFrame.executeJavaScript` in main world).
    - Sync `navigator.mediaSession.metadata` (`title`, `artist`, `artwork`) and `navigator.mediaSession.playbackState` (`'playing' | 'paused' | 'none'`), and register `navigator.mediaSession.setActionHandler` for `'play'`, `'pause'`, `'previoustrack'`, `'nexttrack'`.
    - This enables native Windows 10/11 **System Media Controls** (SMTC lock-screen/volume overlay, keyboard media keys, Bluetooth headset controls) automatically without conflicting with Electron `globalShortcut`.
    - **SMTC timeline hardening**: refresh `setPositionState` immediately on urgent media events (`play` / `playing` / `pause` / `seeked` / `durationchange` / `loadedmetadata` / track changes), include playing/paused rate in the dedupe key, clamp `0 <= position <= duration` with `duration > 0`, use a tiny positive rate while paused (Chromium rejects `playbackRate: 0`), and calibrate every ~2s while playing so taskbar lyric tools (e.g. ANYNC/TaskbarLyrics) stay aligned.
-   - **Migu official LRC pipeline**: the self-contained main-world bridge safely wraps `window.fetch` and `XMLHttpRequest` (clone/side-channel observation only, never altering page behavior) to capture `lrcUrl` catalog entries (including `by-songids` JSON) and direct LRC responses. The isolated preload also scans persisted player state (`localStorage`), resolves the current track's `lrcUrl` / raw LRC, deduplicates and reports `BridgeLyrics` to main. Main validates Migu URLs (`*.migu.cn`, no userinfo), fetches LRC with a 10s `AbortController` timeout, caches up to 60 parsed results with in-flight dedupe and stale-request guards, and publishes normalized `LyricsState` (`idle` / `loading` / `ready` / `empty`).
+   - **Migu official LRC pipeline**: the self-contained main-world bridge safely wraps `window.fetch` and `XMLHttpRequest` (streamed side-channel observation only, skipping audio/video/image/octet-stream and capping inspection at 1.5MB; never altering page behavior) to capture `lrcUrl` catalog entries (including `by-songids` JSON) and direct LRC responses. Main-world media references use `WeakRef` + `WeakSet` with bounded FIFO catalogs/keys, and `MutationObserver` media scans are throttled to ~200ms. The isolated preload also scans persisted player state (`localStorage`), resolves the current track's `lrcUrl` / raw LRC after validating persisted title/artist metadata, deduplicates and reports `BridgeLyrics` to main. Raw lyrics are accepted only when paired with a validated `https://*.migu.cn` URL. Main validates HTTPS Migu URLs (`*.migu.cn`, default port, no userinfo), requires message title to match the actual playing track, fetches LRC with `redirect: 'manual'` (max 3 validated redirects), a 10s `AbortController` timeout and a 300KB streamed byte cap, caches up to 60 parsed results with in-flight dedupe and stale-request guards, and publishes normalized `LyricsState` (`idle` / `loading` / `ready` / `empty`).
 3. **Layer 2 — Isolated Migu Selector Adapter (`src/preload/migu-selectors.ts`)**:
    - Pure, testable module containing candidate selectors and heuristic fallbacks for `music.migu.cn`:
      - Play/Pause button selector candidates
@@ -224,12 +250,13 @@ Create a reproducible Node script `scripts/generate-icons.mjs` (using pure Node 
   7. `切换到迷你播放器` / `返回主窗口` (dynamic label)
   8. `显示主窗口`
   9. `设置...`
-  10. `显示桌面歌词` / `隐藏桌面歌词` (dynamic)
-  11. `锁定桌面歌词` / `解锁桌面歌词` (dynamic)
-  12. `开机自动启动` (checkbox synced with settings)
-  13. `检查新版本`
-  14. Separator
-  15. `退出 MiguDesktop`
+   10. `显示桌面歌词` / `隐藏桌面歌词` (dynamic)
+   11. `切换为任务栏歌词` / `切换为悬浮桌面歌词` (dynamic; toggles lyrics surface)
+   12. `锁定桌面歌词` / `解锁桌面歌词` (dynamic)
+   13. `开机自动启动` (checkbox synced with settings)
+   14. `检查新版本`
+   15. Separator
+   16. `退出 MiguDesktop`
 
 ### 5.5 Global Shortcuts (`src/main/shortcut-manager.ts`)
 - **Configurable Actions & Default Accelerators**:
@@ -267,7 +294,7 @@ Create a reproducible Node script `scripts/generate-icons.mjs` (using pure Node 
     3. **稍后提醒**
 
 ### 5.8 Settings Window (`src/main/settings-window.ts`, `src/renderer/settings/`)
-- Standalone singleton `BrowserWindow` (`640 × 680`, `resizable: false`, `autoHideMenuBar: false`, `setMenu(null)`, clean bright light theme matching `music.migu.cn/v5/`: `#F7F8FA` canvas, `#FFFFFF` rounded cards with `#ECEEF2` hairline borders, `#F2F4F7` soft gray pills/inputs, `#1D2129` primary text, `#86909C` secondary text, and Migu magenta-pink `#F5226D` primary accent).
+- Standalone singleton `BrowserWindow` (`640` wide; height `min(680, max(480, primaryDisplay.workAreaSize.height - 40))` so small/high-DPI screens stay fully visible, `resizable: false`, `autoHideMenuBar: false`, `setMenu(null)`, vertical `.content` scrolling, clean bright light theme matching `music.migu.cn/v5/`: `#F7F8FA` canvas, `#FFFFFF` rounded cards with `#ECEEF2` hairline borders, `#F2F4F7` soft gray pills/inputs, `#1D2129` primary text, `#86909C` secondary text, and Migu magenta-pink `#F5226D` primary accent).
 - Sections:
   1. **常规与窗口**：
      - 关窗行为单选：`最小化到系统托盘（默认）` / `直接退出程序`
@@ -297,7 +324,7 @@ Create a reproducible Node script `scripts/generate-icons.mjs` (using pure Node 
 ### 5.9 Desktop Lyrics (`src/main/lyrics-window.ts`, `src/preload/lyrics-preload.ts`, `src/renderer/lyrics/`, `src/shared/lrc-parser.ts`)
 - **LRC Parser**: supports `[mm:ss.xx]`, `[mm:ss.xxx]`, `[mm:ss]`, multi-timestamp lines, metadata filtering, BOM/CRLF and `[offset:ms]` (positive values advance lyrics, clamped at 0), sorted ascending; `findActiveLyricIndex` returns `-1` before the first line / invalid input and handles duplicate timestamps.
 - **Window**: floating surface is fixed at `520 × 116` logical px (`resizable: false`), frameless, transparent (`#00000000`), non-focusable (`focusable: false`), `alwaysOnTop` (Route A event-driven topmost), `skipTaskbar`, `hasShadow: false`; shown with `showInactive()` so it never steals focus; default placement is bottom-centered on the primary work area with a 28px margin; saved positions are clamped to an overlapping connected display, with fallback to default when that display disconnects. Only user-moved positions persist. Taskbar surface is a fixed `380px`-wide strip centered vertically in the taskbar; both surfaces use fixed-size custom pointer dragging.
-- **Interaction**: root `-webkit-app-region: drag`; hover reveals frosted backdrop and a `no-drag` control bar (previous / play-pause / next, font `A−`/`A+`, single/double line toggle, lock, close). Locked mode enables `setIgnoreMouseEvents(true, { forward: true })` and hides all hover chrome (fully click-through until unlocked from tray/settings).
+- **Interaction**: root `-webkit-app-region: drag`; hover reveals frosted backdrop and a `no-drag` control bar (previous / play-pause / next, font `A−`/`A+`, single/double line toggle, lock, close). Pointer drag ends cleanly on `pointerup`/`pointercancel`/`lostpointercapture` and `window.blur`; the main controller also clears stale drag state after 15s without `moveDrag` so taskbar topmost recovery cannot stay paused. Locked mode enables `setIgnoreMouseEvents(true, { forward: true })` and hides all hover chrome (fully click-through until unlocked from tray/settings).
 - **Rendering**: transparent idle state `MiguDesktop · 等待播放`; loading state shows track + `正在加载歌词…`; empty state shows `歌名 - 歌手` + `纯音乐 / 暂无歌词`; ready state highlights the active line in the chosen accent with strong dark multi-layer outline for light/dark wallpapers and shows the next line at 72% size in double mode. A local 120ms interpolation timer uses `isPlaying` + `updatedAt` for smooth transitions between bridge snapshots.
 - **Settings & Shortcut**: `settings.lyrics` (`visible`, `locked`, `surface`, `mode`, `fontSize`, `accentColor`, `position`, `taskbarAlign`, `taskbarOffsetX`) sanitized on load; global shortcut `toggleDesktopLyrics`; IPC `LyricsGetSnapshot`, `LyricsCommand`, `EventLyricsStateChanged`, `EventLyricsSettingsChanged`, plus settings `SettingsSetLyrics` (no external TaskbarLyrics download link or IPC).
 - **Taskbar surface & Win32 integration (`src/main/win32-taskbar.ts`)**: `surface: 'taskbar'` renders a compact transparent strip (with imperceptible `rgba(128,128,128,0.01)` hit-target alpha when unlocked) with left/right alignment, persisted horizontal offset and fixed-size pointer dragging (`setBounds` locked to width & vertical center; `move` persistence suppressed while dragging). `app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')` is enabled at startup so Chromium does not hide the child `Chrome_RenderWidgetHostHWND` (`vis=False`) when the Windows 11 Start Menu temporarily covers the taskbar strip. All Koffi/Win32 calls are isolated in `win32-taskbar.ts` (lazy-loaded, non-Windows no-op, all exceptions swallowed) using Route A exclusively: `SetWinEventHook(EVENT_SYSTEM_FOREGROUND / EVENT_SYSTEM_CAPTURESTART)` + 500ms keepalive + burst reasserts. On foreground/capture transitions (excluding the lyrics window's own HWND and active drags), it bounces `HWND_NOTOPMOST` → `HWND_TOPMOST` (`SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE`) so the strip immediately re-surfaces and accepts clicks and dragging again after closing the Start Menu; on idle keepalive ticks it checks `isAboveShellTray(hwnd)` (`FindWindowW('Shell_TrayWnd')` + `GetWindow(GW_HWNDPREV)`) and skips when already above the taskbar. It yields (opacity/topmost off) when a real fullscreen non-shell foreground window is detected and restores afterwards. `koffi` is a production dependency and external in the main-process bundle; if it fails to load, a pure Electron topmost fallback timer is used.
@@ -315,7 +342,7 @@ Create a reproducible Node script `scripts/generate-icons.mjs` (using pure Node 
 Before reporting completion, all of the following MUST pass:
 1. `pnpm run generate:icons` succeeds and produces valid SVG, PNG, multi-frame `.ico`, tray icons, and thumbar PNGs.
 2. `pnpm run typecheck` exits `0` with zero TypeScript errors (`strict: true`).
-3. `pnpm test` runs `vitest` and all unit tests pass (`lrc-parser`, `window-bounds`, `config-store`, `shortcut-manager`, `url-policy`, `migu-selectors`, `updater-utils`, `audio-quality`, `win32-taskbar`).
+3. `pnpm test` runs `vitest` and all unit tests pass (`after-pack`, `audio-quality`, `bounded-cache`, `config-store`, `lrc-parser`, `migu-selectors`, `security-policy`, `shortcut-manager`, `updater-manager`, `updater-utils`, `url-policy`, `win32-taskbar`, `window-bounds`, `window-sizing`).
 4. `pnpm run build` exits `0` and emits all main, preload, renderer, and asset outputs under `dist/`.
 5. `pnpm run dist:win` produces a valid Windows x64 NSIS `.exe` installer under `release/` (or if network download of Electron/NSIS binaries is needed, verify cleanly and report exact artifact path & size).
 6. Smoke-check Electron startup if possible (or verify main bundle loads cleanly without syntax/require errors).

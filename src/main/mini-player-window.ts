@@ -139,6 +139,18 @@ export class MiniPlayerController {
     }, 250);
   }
 
+  /** Persist a debounced move before quit / Windows session termination. */
+  flushPendingPosition(): void {
+    if (this.moveTimer === null) return;
+    clearTimeout(this.moveTimer);
+    this.moveTimer = null;
+    if (!this.win || this.win.isDestroyed()) return;
+    const [x, y] = this.win.getPosition();
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      this.options.savePosition({ x: Math.round(x), y: Math.round(y) });
+    }
+  }
+
   show(): void {
     const win = this.ensureWindow();
     this.pendingShow = true;
@@ -148,16 +160,7 @@ export class MiniPlayerController {
 
   hide(): void {
     this.pendingShow = false;
-    if (this.moveTimer !== null) {
-      clearTimeout(this.moveTimer);
-      this.moveTimer = null;
-      if (this.win && !this.win.isDestroyed()) {
-        const [x, y] = this.win.getPosition();
-        if (Number.isFinite(x) && Number.isFinite(y)) {
-          this.options.savePosition({ x: Math.round(x), y: Math.round(y) });
-        }
-      }
-    }
+    this.flushPendingPosition();
     if (this.win && !this.win.isDestroyed()) this.win.hide();
   }
 

@@ -43,7 +43,16 @@ import type {
   WindowBounds,
 } from '../shared/types';
 import { sanitizeAudioQuality } from '../shared/audio-quality';
-import { isMiguHost } from '../shared/url-policy';
+import {
+  isAllowedMainWindowPermission,
+  isBridgeLyricsTitleMatch,
+  MAX_LYRICS_BYTES,
+  MAX_LYRICS_RAW_BYTES,
+  normalizeMiguLyricsUrl,
+  readResponseTextWithLimit,
+  resolveMiguLyricsRedirectUrl,
+  type LimitedResponseLike,
+} from '../shared/security-policy';
 import { ConfigStore } from './config-store';
 import { registerIpcHandlers, type IpcRuntime } from './ipc-handlers';
 import { LyricsWindowController } from './lyrics-window';
@@ -109,6 +118,38 @@ async function bootstrap(): Promise<void> {
   quitting = false;
   app.setAppUserModelId(APP_ID);
   Menu.setApplicationMenu(null);
+  const appSession = session.defaultSession;
+  // Default-deny all renderer permission requests. Only low-risk capabilities
+  // needed by the official v5 SPA are allowed, and only when both the top-level
+  // WebContents URL and the requesting frame URL are https://music.migu.cn.
+  appSession.setPermissionRequestHandler(
+    (webContents, permission, callback, details) => {
+      try {
+        const allowed = isAllowedMainWindowPermission(
+          permission,
+          details?.requestingUrl,
+          webContents?.getURL(),
+        );
+        callback(allowed);
+      } catch {
+        callback(false);
+      }
+    },
+  );
+  appSession.setPermissionCheckHandler(
+    (webContents, permission, requestingOrigin, details) => {
+      try {
+        const requestingUrl = details?.requestingUrl || requestingOrigin;
+        return isAllowedMainWindowPermission(
+          permission,
+          requestingUrl,
+          webContents?.getURL(),
+        );
+      } catch {
+        return false;
+      }
+    },
+  );
   app.on('browser-window-created', (_event, window: BrowserWindow) => {
     // Calling setMenu(null) on a frameless transparent window on Windows can
     // cause DWM to repaint a ghost native caption bar; Menu.setApplicationMenu(null)
@@ -116,6 +157,11 @@ async function bootstrap(): Promise<void> {
     if (window.title) {
       window.setMenu(null);
     }
+    // Windows shutdown/logoff can arrive as a close query or as the final
+    // session-end signal. Mark quitting immediately so close handlers never
+    // preventDefault and block shutdown, and flush pending window positions.
+    window.on('query-session-end', handleSessionShutdown);
+    window.on('session-end', handleSessionShutdown);
   });
 
   let userAgent = app.userAgentFallback;
@@ -152,8 +198,50 @@ async function bootstrap(): Promise<void> {
   let shortcutManager!: ShortcutManager;
   let updaterManager!: UpdaterManager;
   let startupManager!: StartupManager;
+  let shutdownPrepared = false;
+
+  function handleSessionShutdown(): void {
+    prepareForShutdown();
+  }
+
+  function prepareForShutdown(): void {
+    quitting = true;
+    try {
+      mainWindowController?.flushPendingBounds();
+    } catch {
+      // Ignore bounds flush failures during shutdown.
+    }
+    try {
+      miniPlayerController?.flushPendingPosition();
+    } catch {
+      // Ignore position flush failures during shutdown.
+    }
+    try {
+      lyricsWindowController?.flushPendingPosition();
+    } catch {
+      // Ignore position flush failures during shutdown.
+    }
+    if (shutdownPrepared) return;
+    shutdownPrepared = true;
+    try {
+      shortcutManager?.dispose();
+    } catch {
+      // Ignore shortcut disposal failures during shutdown.
+    }
+    try {
+      trayManager?.destroy();
+    } catch {
+      // Ignore tray disposal failures during shutdown.
+    }
+    try {
+      lyricsWindowController?.disposeTaskbarIntegration();
+    } catch {
+      // Ignore Win32 hook disposal failures during shutdown.
+    }
+  }
 
   const persistSettings = (next: Settings): Settings => {
+    const previousAudioQuality = settings.audioQuality;
     try {
       settings = configStore.set(next);
     } catch (error) {
@@ -164,7 +252,9 @@ async function bootstrap(): Promise<void> {
       IPC.EventSettingsChanged,
       cloneSettings(settings),
     );
-    mainWindowController?.sendAudioQuality(settings.audioQuality);
+    if (settings.audioQuality !== previousAudioQuality) {
+      mainWindowController?.sendAudioQuality(settings.audioQuality);
+    }
     trayManager?.refresh();
     syncLyricsWindowState();
     return cloneSettings(settings);
@@ -304,44 +394,68 @@ async function bootstrap(): Promise<void> {
     updateLyricsSettings({ visible: !settings.lyrics.visible });
   }
 
-  function normalizeMiguLyricsUrl(raw: unknown): string {
-    if (typeof raw !== 'string') return '';
-    const trimmed = raw.trim();
-    if (!trimmed) return '';
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-      if (parsed.username || parsed.password) return '';
-      if (!isMiguHost(parsed.hostname)) return '';
-      return parsed.href;
-    } catch {
-      return '';
-    }
-  }
-
   function fetchLyricsLines(lrcUrl: string): Promise<LyricLine[]> {
-    const cached = lyricsLinesCache.get(lrcUrl);
+    const normalizedUrl = normalizeMiguLyricsUrl(lrcUrl);
+    if (!normalizedUrl) {
+      return Promise.reject(new Error('Invalid Migu lyrics URL'));
+    }
+    const cacheKey = normalizedUrl;
+    const cached = lyricsLinesCache.get(cacheKey);
     if (cached) return Promise.resolve(cached.map((line) => ({ ...line })));
-    const inFlight = lyricsFetchInFlight.get(lrcUrl);
+    const inFlight = lyricsFetchInFlight.get(cacheKey);
     if (inFlight) return inFlight;
 
     const task = (async (): Promise<LyricLine[]> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10_000);
       try {
-        const response = await fetch(lrcUrl, {
-          signal: controller.signal,
-          headers: { Accept: 'text/plain, */*' },
-        });
+        let currentUrl = normalizedUrl;
+        let response: Response | null = null;
+        for (let redirectCount = 0; ; redirectCount += 1) {
+          const candidate = await fetch(currentUrl, {
+            signal: controller.signal,
+            redirect: 'manual',
+            headers: { Accept: 'text/plain, */*' },
+          });
+          if ([301, 302, 303, 307, 308].includes(candidate.status)) {
+            const nextUrl = resolveMiguLyricsRedirectUrl(
+              currentUrl,
+              candidate.headers.get('location'),
+              redirectCount,
+            );
+            if (!nextUrl) {
+              try {
+                await candidate.body?.cancel();
+              } catch {
+                // Ignore redirect body cleanup failures.
+              }
+              throw new Error(
+                'Lyrics redirect target is not an allowed HTTPS Migu URL',
+              );
+            }
+            try {
+              await candidate.body?.cancel();
+            } catch {
+              // Ignore redirect body cleanup failures.
+            }
+            currentUrl = nextUrl;
+            continue;
+          }
+          response = candidate;
+          break;
+        }
         if (!response.ok) {
           throw new Error(`Lyrics request failed with HTTP ${response.status}`);
         }
         if (response.url && !normalizeMiguLyricsUrl(response.url)) {
-          throw new Error('Lyrics redirect target is not an allowed Migu host');
+          throw new Error('Lyrics response URL is not an allowed HTTPS Migu URL');
         }
-        const text = (await response.text()).slice(0, 300_000);
+        const text = await readResponseTextWithLimit(
+          response as unknown as LimitedResponseLike,
+          MAX_LYRICS_BYTES,
+        );
         const lines = parseLrc(text);
-        lyricsLinesCache.set(lrcUrl, lines);
+        lyricsLinesCache.set(cacheKey, lines);
         if (lyricsLinesCache.size > 60) {
           const oldest = lyricsLinesCache.keys().next().value;
           if (typeof oldest === 'string') lyricsLinesCache.delete(oldest);
@@ -353,9 +467,9 @@ async function bootstrap(): Promise<void> {
     })();
 
     const tracked = task.finally(() => {
-      lyricsFetchInFlight.delete(lrcUrl);
+      lyricsFetchInFlight.delete(cacheKey);
     });
-    lyricsFetchInFlight.set(lrcUrl, tracked);
+    lyricsFetchInFlight.set(cacheKey, tracked);
     return tracked;
   }
 
@@ -371,17 +485,31 @@ async function bootstrap(): Promise<void> {
         : '';
     const rawTrackKey =
       typeof raw.trackKey === 'string' ? raw.trackKey.trim().slice(0, 300) : '';
-    const trackKey = rawTrackKey || `${title}\u0001${artist}`;
     if (!title && !rawTrackKey) {
       lastBridgeLyricsKey = '';
       lyricsRequestSeq += 1;
       setLyricsState(createIdleLyricsState());
       return;
     }
+    if (!title || !isBridgeLyricsTitleMatch(title, playbackState.title)) {
+      // Only lyrics for the track that is actually playing may update state or
+      // trigger a network fetch. Normalize/sanitize messages for the previous
+      // track are dropped (the main window state update precedes lyrics IPC).
+      return;
+    }
+    const trackKey = `${title}\u0001${artist}`;
 
     const lrcUrl = normalizeMiguLyricsUrl(raw.lrcUrl);
-    const rawLrc =
-      typeof raw.rawLrc === 'string' ? raw.rawLrc.slice(0, 300_000) : '';
+    const rawLrcCandidate =
+      typeof raw.rawLrc === 'string' ? raw.rawLrc : '';
+    if (rawLrcCandidate.trim() && !lrcUrl) {
+      // Never accept unsourced raw lyric text; it must be paired with a
+      // validated https://*.migu.cn URL.
+      return;
+    }
+    const rawLrc = lrcUrl
+      ? rawLrcCandidate.slice(0, MAX_LYRICS_RAW_BYTES)
+      : '';
     const signature = [trackKey, title, artist, lrcUrl, rawLrc].join('\u0001');
     if (signature === lastBridgeLyricsKey) return;
     lastBridgeLyricsKey = signature;
@@ -524,17 +652,7 @@ async function bootstrap(): Promise<void> {
 
   function quitApp(): void {
     if (quitting) return;
-    quitting = true;
-    try {
-      shortcutManager.dispose();
-    } catch {
-      // Ignore shortcut disposal failures during shutdown.
-    }
-    try {
-      trayManager.destroy();
-    } catch {
-      // Ignore tray disposal failures during shutdown.
-    }
+    prepareForShutdown();
     app.quit();
   }
 
@@ -950,21 +1068,10 @@ async function bootstrap(): Promise<void> {
   });
 
   app.on('before-quit', () => {
-    quitting = true;
-    lyricsWindowController?.disposeTaskbarIntegration();
+    prepareForShutdown();
   });
   app.on('will-quit', () => {
-    try {
-      shortcutManager.dispose();
-    } catch {
-      // Ignore.
-    }
-    try {
-      trayManager.destroy();
-    } catch {
-      // Ignore.
-    }
-    lyricsWindowController?.disposeTaskbarIntegration();
+    prepareForShutdown();
   });
 
   syncLyricsWindowState();

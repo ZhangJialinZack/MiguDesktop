@@ -82,6 +82,7 @@ export interface MainWindowOptions {
 export class MainWindowController {
   private readonly win: BrowserWindow;
   private boundsTimer: ReturnType<typeof setTimeout> | null = null;
+  private authWindow: BrowserWindow | null = null;
   private showOnReady: boolean;
   private hiddenForMini = false;
   private pendingMaximize: boolean;
@@ -174,54 +175,16 @@ export class MainWindowController {
     webContents.setWindowOpenHandler(({ url }) => this.handleWindowOpen(url));
 
     webContents.on('did-create-window', (child) => {
-      if (child.isDestroyed()) return;
-      child.setMenu(null);
-      try {
-        child.setMenuBarVisibility(false);
-        child.removeMenu();
-      } catch {
-        // Ignore platforms without a menu bar.
-      }
-      child.webContents.setUserAgent(this.options.getUserAgent());
-      child.webContents.setWindowOpenHandler(({ url }) => {
-        const decision = classifyUrl(url, HOME_URL);
-        if (decision.kind === 'external') {
-          void shell.openExternal(decision.url).catch(() => undefined);
-        }
-        return { action: 'deny' };
-      });
-      child.webContents.on('will-navigate', (event, url) => {
-        const decision = classifyUrl(url, HOME_URL);
-        if (decision.kind === 'unsafe') {
-          event.preventDefault();
-        } else if (decision.kind === 'external') {
-          event.preventDefault();
-          void shell.openExternal(decision.url).catch(() => undefined);
-        }
-      });
+      this.attachAuthChildWindow(child);
     });
 
     webContents.on('will-navigate', (event, url) => {
-      const decision = classifyUrl(url, HOME_URL);
-      if (decision.kind === 'unsafe') {
-        event.preventDefault();
-      } else if (decision.kind === 'external') {
-        // Includes non-v5 Migu subdomains/pages and the download-client route;
-        // never let them replace the v5 SPA in the Main Window.
-        event.preventDefault();
-        void shell.openExternal(decision.url).catch(() => undefined);
-      }
+      this.handleMainFrameNavigation(event, url);
     });
 
     webContents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
       if (!isMainFrame) return;
-      const decision = classifyUrl(url, HOME_URL);
-      if (decision.kind === 'unsafe') {
-        event.preventDefault();
-      } else if (decision.kind === 'external') {
-        event.preventDefault();
-        void shell.openExternal(decision.url).catch(() => undefined);
-      }
+      this.handleMainFrameNavigation(event, url);
     });
 
     webContents.on('context-menu', (_event, params) => {
@@ -265,6 +228,123 @@ export class MainWindowController {
       // covers cases where the header was mounted after initial load.
       this.injectClientLinkHideCss();
       this.publishNavigationState();
+    });
+  }
+
+  private handleMainFrameNavigation(
+    event: { preventDefault(): void },
+    rawUrl: string,
+  ): void {
+    const decision = classifyUrl(rawUrl, HOME_URL);
+    if (decision.kind === 'auth-popup') {
+      // Auth/SSO pages must never replace the clean v5 SPA where the Player
+      // Bridge is attached. Hand them to a controlled child window instead.
+      event.preventDefault();
+      this.openAuthWindow(decision.url);
+      return;
+    }
+    if (decision.kind === 'unsafe') {
+      event.preventDefault();
+    } else if (decision.kind === 'external') {
+      // Includes non-v5 Migu subdomains/pages and the download-client route;
+      // never let them replace the v5 SPA in the Main Window.
+      event.preventDefault();
+      void shell.openExternal(decision.url).catch(() => undefined);
+    }
+  }
+
+  private authWindowOptions(): BrowserWindowConstructorOptions {
+    return {
+      width: 520,
+      height: 720,
+      minWidth: 420,
+      minHeight: 560,
+      parent: this.win,
+      modal: false,
+      show: true,
+      autoHideMenuBar: false,
+      backgroundColor: '#FFFFFF',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
+      },
+    };
+  }
+
+  /**
+   * Controlled auth/SSO child windows have no Migu preload attached. Only
+   * official auth hosts and the official Migu callback page may render there;
+   * third-party URLs are handed to the system browser and unsafe schemes are
+   * blocked for both main-frame navigations and server redirects.
+   */
+  private attachAuthChildWindow(child: BrowserWindow): void {
+    if (child.isDestroyed()) return;
+    if (!this.authWindow || this.authWindow.isDestroyed()) {
+      this.authWindow = child;
+    }
+    child.setMenu(null);
+    try {
+      child.setMenuBarVisibility(false);
+      child.removeMenu();
+    } catch {
+      // Ignore platforms without a menu bar.
+    }
+    child.webContents.setUserAgent(this.options.getUserAgent());
+    child.webContents.setWindowOpenHandler(({ url }) => {
+      const decision = classifyUrl(url, HOME_URL);
+      if (decision.kind === 'external') {
+        void shell.openExternal(decision.url).catch(() => undefined);
+      }
+      return { action: 'deny' };
+    });
+    const guardChildNavigation = (
+      event: { preventDefault(): void },
+      rawUrl: string,
+    ): void => {
+      const decision = classifyUrl(rawUrl, HOME_URL);
+      if (decision.kind === 'unsafe') {
+        event.preventDefault();
+        return;
+      }
+      if (decision.kind === 'auth-popup' || decision.kind === 'migu-internal') {
+        return;
+      }
+      event.preventDefault();
+      void shell.openExternal(decision.url).catch(() => undefined);
+    };
+    child.webContents.on('will-navigate', (event, url) => {
+      guardChildNavigation(event, url);
+    });
+    child.webContents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+      if (!isMainFrame) return;
+      guardChildNavigation(event, url);
+    });
+    child.on('closed', () => {
+      if (this.authWindow === child) this.authWindow = null;
+    });
+  }
+
+  private openAuthWindow(url: string): void {
+    const decision = classifyUrl(url, HOME_URL);
+    if (decision.kind !== 'auth-popup') return;
+    if (this.authWindow && !this.authWindow.isDestroyed()) {
+      this.authWindow.show();
+      this.authWindow.focus();
+      void this.authWindow.loadURL(decision.url).catch((error: unknown) => {
+        console.warn('[MiguDesktop] Failed to load Auth Window:', error);
+      });
+      return;
+    }
+    const popup = new BrowserWindow({
+      ...this.authWindowOptions(),
+      title: '登录 — 咪咕音乐',
+    });
+    this.authWindow = popup;
+    this.attachAuthChildWindow(popup);
+    void popup.loadURL(decision.url).catch((error: unknown) => {
+      console.warn('[MiguDesktop] Failed to load Auth Window:', error);
     });
   }
 
@@ -403,23 +483,7 @@ export class MainWindowController {
       case 'auth-popup': {
         return {
           action: 'allow',
-          overrideBrowserWindowOptions: {
-            width: 520,
-            height: 720,
-            minWidth: 420,
-            minHeight: 560,
-            parent: this.win,
-            modal: false,
-            show: true,
-            autoHideMenuBar: false,
-            backgroundColor: '#FFFFFF',
-            webPreferences: {
-              contextIsolation: true,
-              nodeIntegration: false,
-              sandbox: true,
-              webviewTag: false,
-            },
-          },
+          overrideBrowserWindowOptions: this.authWindowOptions(),
         };
       }
       case 'migu-internal': {
@@ -551,6 +615,11 @@ export class MainWindowController {
       height: raw.height,
       isMaximized,
     };
+  }
+
+  /** Persist any debounced bounds change before quit / Windows logoff. */
+  flushPendingBounds(): void {
+    this.flushBounds();
   }
 
   showAndFocus(): void {

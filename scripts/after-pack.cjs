@@ -24,7 +24,12 @@ async function afterPack(context) {
     'win32_x64',
   );
   const sourceBinary = path.join(sourceDir, 'koffi.node');
-  if (!fs.existsSync(sourceBinary)) return;
+  if (!fs.existsSync(sourceBinary)) {
+    throw new Error(
+      `[afterPack] Missing Windows x64 koffi native binary: ${sourceBinary}. ` +
+        'Ensure @koromix/koffi-win32-x64 is installed and unpacked.',
+    );
+  }
   const targetDir = path.join(unpackedModules, 'koffi', 'win32_x64');
   fs.mkdirSync(targetDir, { recursive: true });
   fs.copyFileSync(sourceBinary, path.join(targetDir, 'koffi.node'));
