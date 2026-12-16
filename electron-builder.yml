@@ -1,0 +1,45 @@
+appId: com.migudesktop.app
+productName: MiguDesktop
+copyright: Copyright © 2026 MiguDesktop Contributors
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**/*
+  - package.json
+  - "!**/*.map"
+  - "!node_modules/koffi/build/koffi/darwin_*/**"
+  - "!node_modules/koffi/build/koffi/linux_*/**"
+  - "!node_modules/koffi/build/koffi/freebsd_*/**"
+  - "!node_modules/koffi/build/koffi/openbsd_*/**"
+  - "!node_modules/koffi/build/koffi/win32_ia32/**"
+  - "!node_modules/koffi/build/koffi/win32_arm64/**"
+asar: true
+asarUnpack:
+  - "**/node_modules/koffi/**"
+afterPack: scripts/after-pack.cjs
+npmRebuild: false
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: assets/icon.ico
+  artifactName: MiguDesktop-Setup-${version}-x64.${ext}
+  signAndEditExecutable: true
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: MiguDesktop
+  uninstallDisplayName: MiguDesktop
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+publish:
+  provider: github
+  owner: luck9527c-eng
+  repo: migu-music
+  releaseType: release

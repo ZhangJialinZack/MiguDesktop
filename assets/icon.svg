@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="MiguDesktop">
+  <title>MiguDesktop</title>
+  <defs>
+    <linearGradient id="badge" x1="12" y1="12" x2="500" y2="500" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF2E63"/>
+      <stop offset="1" stop-color="#FF7A45"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(110 80) rotate(48) scale(440)">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="label" x1="178" y1="226" x2="258" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF3B74"/>
+      <stop offset="1" stop-color="#FF7A45"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="488" height="488" rx="104" fill="url(#badge)"/>
+  <rect x="12" y="12" width="488" height="488" rx="104" fill="url(#sheen)"/>
+  <circle cx="218" cy="256" r="132" fill="#FFFDFC"/>
+  <g fill="none" stroke="#FF4A66" stroke-opacity="0.28" stroke-width="7">
+    <circle cx="218" cy="256" r="102"/>
+    <circle cx="218" cy="256" r="80"/>
+    <circle cx="218" cy="256" r="58"/>
+  </g>
+  <circle cx="218" cy="256" r="40" fill="url(#label)"/>
+  <circle cx="218" cy="256" r="35.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="3"/>
+  <circle cx="218" cy="256" r="11" fill="#FFFDFC"/>
+  <g fill="#FFFEFD">
+    <rect x="362" y="203" width="30" height="106" rx="15"/>
+    <rect x="410" y="168" width="30" height="176" rx="15"/>
+    <rect x="458" y="213" width="30" height="86" rx="15"/>
+  </g>
+</svg>

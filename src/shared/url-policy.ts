@@ -1,0 +1,180 @@
+import { HOME_URL } from './defaults';
+
+export type UrlKind = 'migu-internal' | 'auth-popup' | 'external' | 'unsafe';
+
+export type UrlAction = 'navigate-main' | 'open-auth-popup' | 'open-external' | 'block';
+
+export interface UrlDecision {
+  kind: UrlKind;
+  action: UrlAction;
+  url: string;
+  hostname: string;
+  protocol: string;
+}
+
+/**
+ * Known official Migu / carrier / third-party SSO hosts. Matching is done on a
+ * hostname boundary (exact host or any subdomain), never with substring tests.
+ */
+const AUTH_HOSTS = [
+  'passport.migu.cn',
+  'cmpassport.com',
+  '10086.cn',
+  'open.weixin.qq.com',
+  'wx.qq.com',
+  'graph.qq.com',
+  'xui.ptlogin2.qq.com',
+  'ssl.ptlogin2.qq.com',
+  'ptlogin2.qq.com',
+  'api.weibo.com',
+  'open.weibo.cn',
+  'auth.alipay.com',
+  'openauth.alipay.com',
+  'login.taobao.com',
+  'oauth.taobao.com',
+] as const;
+
+const MIGU_ROOT_DOMAIN = 'migu.cn';
+const MIGU_V5_HOST = 'music.migu.cn';
+const DOWNLOAD_CLIENT_ROUTE = '/download/client';
+
+function normalizeHostname(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/\.+$/, '');
+}
+
+function hostMatches(hostname: string, domain: string): boolean {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
+export function isAuthPopupHost(hostname: string): boolean {
+  const host = normalizeHostname(hostname);
+  if (!host) return false;
+  return AUTH_HOSTS.some((domain) => hostMatches(host, domain));
+}
+
+export function isMiguHost(hostname: string): boolean {
+  const host = normalizeHostname(hostname);
+  if (!host) return false;
+  return hostMatches(host, MIGU_ROOT_DOMAIN);
+}
+
+function isDownloadClientRoute(rawRoute: string): boolean {
+  let route = rawRoute.trim();
+  if (!route) return false;
+  try {
+    route = decodeURIComponent(route);
+  } catch {
+    // Keep the original route when it contains malformed percent escapes.
+  }
+  const cutoff = route.search(/[?#]/);
+  if (cutoff !== -1) route = route.slice(0, cutoff);
+  if (!route.startsWith('/')) route = `/${route}`;
+  const normalized = route.toLowerCase().replace(/\/+$/, '');
+  return (
+    normalized === DOWNLOAD_CLIENT_ROUTE ||
+    normalized.startsWith(`${DOWNLOAD_CLIENT_ROUTE}/`)
+  );
+}
+
+/**
+ * Only the migrated v5 SPA is allowed to replace the Main Window in place.
+ * Other `*.migu.cn` sites/pages (h5.nf, kf, pbs, www, v3, auxiliaries) are
+ * standalone pages and must open in the system browser instead.
+ */
+function isAllowedV5SpaUrl(parsed: URL): boolean {
+  if (normalizeHostname(parsed.hostname) !== MIGU_V5_HOST) return false;
+
+  const pathname = parsed.pathname;
+  if (
+    pathname !== '/' &&
+    pathname !== '/v5' &&
+    !pathname.startsWith('/v5/')
+  ) {
+    return false;
+  }
+
+  // The download-client landing page is intentionally excluded from the clean
+  // in-app SPA experience, both as a hash route and as a direct path.
+  if (isDownloadClientRoute(pathname)) return false;
+  let decodedPath = pathname;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    // Keep the raw pathname when percent escapes are malformed.
+  }
+  const normalizedPath = decodedPath.toLowerCase().replace(/\/+$/, '');
+  if (
+    normalizedPath === `/v5${DOWNLOAD_CLIENT_ROUTE}` ||
+    normalizedPath.startsWith(`/v5${DOWNLOAD_CLIENT_ROUTE}/`)
+  ) {
+    return false;
+  }
+  if (parsed.hash) {
+    const hashRoute = parsed.hash.startsWith('#')
+      ? parsed.hash.slice(1)
+      : parsed.hash;
+    if (hashRoute && isDownloadClientRoute(hashRoute)) return false;
+  }
+
+  return true;
+}
+
+function actionForKind(kind: UrlKind): UrlAction {
+  switch (kind) {
+    case 'auth-popup':
+      return 'open-auth-popup';
+    case 'migu-internal':
+      return 'navigate-main';
+    case 'external':
+      return 'open-external';
+    default:
+      return 'block';
+  }
+}
+
+/**
+ * Classify a URL opened by the official Migu web application.
+ *
+ * Only http(s) URLs can ever be allowed; file:, javascript:, data: and other
+ * protocol handlers are rejected as unsafe. Auth/SSO hosts take precedence over
+ * the generic *.migu.cn rule so passport.migu.cn opens in a popup.
+ *
+ * `migu-internal` is intentionally limited to the music.migu.cn v5 SPA entry
+ * and routes, excluding the download-client page. Every other Migu host/page is
+ * classified as `external` so it opens in the system browser without hijacking
+ * the Main Window.
+ */
+export function classifyUrl(rawUrl: string, baseUrl: string = HOME_URL): UrlDecision {
+  const fallbackBase = baseUrl || HOME_URL;
+  const raw = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!raw) {
+    return { kind: 'unsafe', action: 'block', url: '', hostname: '', protocol: '' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw, fallbackBase);
+  } catch {
+    return { kind: 'unsafe', action: 'block', url: raw, hostname: '', protocol: '' };
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  const hostname = normalizeHostname(parsed.hostname);
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    return { kind: 'unsafe', action: 'block', url: parsed.href, hostname, protocol };
+  }
+  if (!hostname) {
+    return { kind: 'unsafe', action: 'block', url: parsed.href, hostname, protocol };
+  }
+
+  let kind: UrlKind;
+  if (isAuthPopupHost(hostname)) {
+    kind = 'auth-popup';
+  } else if (isAllowedV5SpaUrl(parsed)) {
+    kind = 'migu-internal';
+  } else {
+    kind = 'external';
+  }
+
+  return { kind, action: actionForKind(kind), url: parsed.href, hostname, protocol };
+}

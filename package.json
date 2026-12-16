@@ -1,0 +1,30 @@
+{
+  "name": "migu-desktop",
+  "productName": "MiguDesktop",
+  "version": "1.0.0",
+  "description": "Unofficial Windows desktop shell for Migu Music with tray lifecycle, mini player, system media controls, global shortcuts and GitHub Releases updates.",
+  "author": "MiguDesktop Contributors",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "dist/main/index.js",
+  "scripts": {
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/dev.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dist:win": "pnpm run build && electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2",
+    "koffi": "^3.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "electron": "45.7.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.1",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

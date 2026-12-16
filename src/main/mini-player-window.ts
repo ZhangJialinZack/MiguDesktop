@@ -1,0 +1,211 @@
+import { BrowserWindow, type WebContents } from 'electron';
+import {
+  MINI_PLAYER_SIZE,
+  createIdlePlaybackState,
+} from '../shared/defaults';
+import { IPC } from '../shared/ipc';
+import type { PlaybackState, ScreenPoint } from '../shared/types';
+import { getBoundsDisplays } from './display';
+import { resolveMiniPlayerPosition } from './window-bounds';
+
+export interface MiniPlayerWindowOptions {
+  preloadPath: string;
+  htmlPath: string;
+  getPosition: () => ScreenPoint | null;
+  savePosition: (position: ScreenPoint) => void;
+  isQuitting: () => boolean;
+}
+
+export class MiniPlayerController {
+  private win: BrowserWindow | null = null;
+  private loaded = false;
+  private pendingShow = false;
+  private moveTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastPlayback: PlaybackState = createIdlePlaybackState();
+
+  constructor(private readonly options: MiniPlayerWindowOptions) {}
+
+  private ensureWindow(): BrowserWindow {
+    if (this.win && !this.win.isDestroyed()) return this.win;
+
+    const win = new BrowserWindow({
+      width: MINI_PLAYER_SIZE.width,
+      height: MINI_PLAYER_SIZE.height,
+      minWidth: MINI_PLAYER_SIZE.width,
+      maxWidth: MINI_PLAYER_SIZE.width,
+      minHeight: MINI_PLAYER_SIZE.height,
+      maxHeight: MINI_PLAYER_SIZE.height,
+      frame: false,
+      resizable: false,
+      maximizable: false,
+      minimizable: false,
+      fullscreenable: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      transparent: false,
+      backgroundColor: '#FFFFFF',
+      show: false,
+      title: 'MiguDesktop Mini Player',
+      webPreferences: {
+        preload: this.options.preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
+        spellcheck: false,
+        backgroundThrottling: false,
+      },
+    });
+
+    this.win = win;
+    this.loaded = false;
+    win.setMenu(null);
+    try {
+      win.setMenuBarVisibility(false);
+      win.removeMenu();
+    } catch {
+      // Ignore platforms without a menu bar.
+    }
+    try {
+      win.setAlwaysOnTop(true, 'floating');
+    } catch {
+      win.setAlwaysOnTop(true);
+    }
+
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event) => {
+      event.preventDefault();
+    });
+
+    const markLoadedAndReveal = (): void => {
+      this.loaded = true;
+      if (this.pendingShow && !win.isDestroyed() && !win.isVisible()) {
+        this.reveal(win);
+      }
+    };
+    win.once('ready-to-show', markLoadedAndReveal);
+    win.webContents.once('did-finish-load', markLoadedAndReveal);
+
+    win.on('move', () => this.schedulePositionSave(win));
+    win.on('close', (event) => {
+      if (this.options.isQuitting()) return;
+      event.preventDefault();
+      this.hide();
+    });
+    win.on('closed', () => {
+      if (this.moveTimer !== null) {
+        clearTimeout(this.moveTimer);
+        this.moveTimer = null;
+      }
+      if (this.win === win) {
+        this.win = null;
+        this.loaded = false;
+        this.pendingShow = false;
+      }
+    });
+
+    void win.loadFile(this.options.htmlPath).catch((error: unknown) => {
+      console.warn('[MiguDesktop] Failed to load Mini Player:', error);
+    });
+    return win;
+  }
+
+  private reveal(win: BrowserWindow): void {
+    if (win.isDestroyed()) return;
+    this.pendingShow = false;
+    this.applyPosition(win);
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+
+  private applyPosition(win: BrowserWindow): void {
+    const point = resolveMiniPlayerPosition(
+      this.options.getPosition(),
+      getBoundsDisplays(),
+    );
+    win.setPosition(point.x, point.y, false);
+  }
+
+  private schedulePositionSave(win: BrowserWindow): void {
+    if (this.moveTimer !== null) clearTimeout(this.moveTimer);
+    this.moveTimer = setTimeout(() => {
+      this.moveTimer = null;
+      if (win.isDestroyed()) return;
+      const [x, y] = win.getPosition();
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        this.options.savePosition({ x: Math.round(x), y: Math.round(y) });
+      }
+    }, 250);
+  }
+
+  show(): void {
+    const win = this.ensureWindow();
+    this.pendingShow = true;
+    this.applyPosition(win);
+    if (this.loaded) this.reveal(win);
+  }
+
+  hide(): void {
+    this.pendingShow = false;
+    if (this.moveTimer !== null) {
+      clearTimeout(this.moveTimer);
+      this.moveTimer = null;
+      if (this.win && !this.win.isDestroyed()) {
+        const [x, y] = this.win.getPosition();
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          this.options.savePosition({ x: Math.round(x), y: Math.round(y) });
+        }
+      }
+    }
+    if (this.win && !this.win.isDestroyed()) this.win.hide();
+  }
+
+  focusOrShow(): void {
+    const win = this.ensureWindow();
+    if (this.loaded && win.isVisible()) {
+      win.focus();
+      return;
+    }
+    this.pendingShow = true;
+    if (this.loaded) this.reveal(win);
+  }
+
+  toggle(): void {
+    if (this.isVisible()) this.hide();
+    else this.show();
+  }
+
+  isVisible(): boolean {
+    return (
+      this.win !== null && !this.win.isDestroyed() && this.win.isVisible()
+    );
+  }
+
+  getWebContents(): WebContents | null {
+    if (!this.win || this.win.isDestroyed()) return null;
+    return this.win.webContents;
+  }
+
+  isSender(webContents: WebContents): boolean {
+    return (
+      this.win !== null &&
+      !this.win.isDestroyed() &&
+      this.win.webContents === webContents
+    );
+  }
+
+  sendPlayback(state: PlaybackState): void {
+    this.lastPlayback = state;
+    if (!this.win || this.win.isDestroyed()) return;
+    try {
+      this.win.webContents.send(IPC.EventPlaybackChanged, state);
+    } catch {
+      // The renderer may be navigating; it fetches fresh state on load.
+    }
+  }
+
+  getLastPlayback(): PlaybackState {
+    return this.lastPlayback;
+  }
+}

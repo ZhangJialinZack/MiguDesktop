@@ -1,0 +1,159 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { BrowserWindow, type WebContents } from 'electron';
+
+export interface SettingsWindowOptions {
+  preloadPath: string;
+  htmlPath: string;
+  assetsDir: string;
+  isQuitting: () => boolean;
+  onHidden?: () => void;
+}
+
+export class SettingsWindowController {
+  private win: BrowserWindow | null = null;
+  private loaded = false;
+  private pendingShow = false;
+
+  constructor(private readonly options: SettingsWindowOptions) {}
+
+  private resolveIcon(): string | undefined {
+    const ico = path.join(this.options.assetsDir, 'icon.ico');
+    const png = path.join(this.options.assetsDir, 'icon.png');
+    if (fs.existsSync(ico)) return ico;
+    if (fs.existsSync(png)) return png;
+    return undefined;
+  }
+
+  private ensureWindow(): BrowserWindow {
+    if (this.win && !this.win.isDestroyed()) return this.win;
+
+    const win = new BrowserWindow({
+      width: 640,
+      height: 680,
+      minWidth: 640,
+      maxWidth: 640,
+      minHeight: 680,
+      maxHeight: 680,
+      resizable: false,
+      maximizable: false,
+      minimizable: true,
+      fullscreenable: false,
+      show: false,
+      title: '设置 — MiguDesktop',
+      icon: this.resolveIcon(),
+      backgroundColor: '#F7F8FA',
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: '#FFFFFF00',
+        symbolColor: '#4E5969',
+        height: 40,
+      },
+      autoHideMenuBar: false,
+      webPreferences: {
+        preload: this.options.preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webviewTag: false,
+        spellcheck: false,
+        backgroundThrottling: false,
+      },
+    });
+
+    this.win = win;
+    this.loaded = false;
+    win.setMenu(null);
+    try {
+      win.setMenuBarVisibility(false);
+      win.removeMenu();
+    } catch {
+      // Ignore platforms without a menu bar.
+    }
+
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event) => {
+      event.preventDefault();
+    });
+
+    const markLoadedAndReveal = (): void => {
+      this.loaded = true;
+      if (this.pendingShow && !win.isDestroyed() && !win.isVisible()) {
+        this.reveal(win);
+      }
+    };
+    win.once('ready-to-show', markLoadedAndReveal);
+    win.webContents.once('did-finish-load', markLoadedAndReveal);
+
+    win.on('close', (event) => {
+      if (this.options.isQuitting()) return;
+      event.preventDefault();
+      this.hide();
+    });
+    win.on('closed', () => {
+      if (this.win === win) {
+        this.win = null;
+        this.loaded = false;
+        this.pendingShow = false;
+      }
+      this.options.onHidden?.();
+    });
+
+    void win.loadFile(this.options.htmlPath).catch((error: unknown) => {
+      console.warn('[MiguDesktop] Failed to load Settings Window:', error);
+    });
+    return win;
+  }
+
+  private reveal(win: BrowserWindow): void {
+    if (win.isDestroyed()) return;
+    this.pendingShow = false;
+    win.center();
+    win.show();
+    win.focus();
+  }
+
+  show(): void {
+    const win = this.ensureWindow();
+    if (this.loaded && win.isVisible()) {
+      win.focus();
+      return;
+    }
+    this.pendingShow = true;
+    if (this.loaded) this.reveal(win);
+  }
+
+  hide(): void {
+    this.pendingShow = false;
+    if (this.win && !this.win.isDestroyed()) this.win.hide();
+    this.options.onHidden?.();
+  }
+
+  isVisible(): boolean {
+    return (
+      this.win !== null && !this.win.isDestroyed() && this.win.isVisible()
+    );
+  }
+
+  getWebContents(): WebContents | null {
+    if (!this.win || this.win.isDestroyed()) return null;
+    return this.win.webContents;
+  }
+
+  isSender(webContents: WebContents): boolean {
+    return (
+      this.win !== null &&
+      !this.win.isDestroyed() &&
+      this.win.webContents === webContents
+    );
+  }
+
+  send(channel: string, payload: unknown): void {
+    if (!this.win || this.win.isDestroyed()) return;
+    try {
+      this.win.webContents.send(channel, payload);
+    } catch {
+      // Renderer may be navigating; it refreshes state on mount.
+    }
+  }
+}
