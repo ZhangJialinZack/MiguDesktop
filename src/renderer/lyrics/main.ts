@@ -5,14 +5,21 @@ import {
   createIdleLyricsState,
   createIdlePlaybackState,
 } from '../../shared/defaults';
-import type { LyricsApi } from '../../shared/ipc';
+import type { LyricsApi, Unsubscribe } from '../../shared/ipc';
 import { findActiveLyricIndex } from '../../shared/lrc-parser';
 import type {
   LyricsCommand,
   LyricsSettings,
   LyricsState,
   PlaybackState,
+  TaskbarTheme,
 } from '../../shared/types';
+import {
+  createDragController,
+  type DragController,
+} from './drag-controller';
+import { createScrollController } from './scroll-controller';
+import { createTaskbarHoverController } from './taskbar-hover';
 
 declare global {
   interface Window {
@@ -36,6 +43,7 @@ const coverImg = byId<HTMLImageElement>('cover-img');
 const currentLineWrap = byId<HTMLDivElement>('lyric-current');
 const currentLineText = byId<HTMLSpanElement>('lyric-current-text');
 const nextLine = byId<HTMLDivElement>('lyric-next');
+const nextLineText = byId<HTMLSpanElement>('lyric-next-text');
 const progressFill = byId<HTMLDivElement>('progress-fill');
 const prevBtn = byId<HTMLButtonElement>('prev-btn');
 const playBtn = byId<HTMLButtonElement>('play-btn');
@@ -55,45 +63,72 @@ const sunIcon = themeBtn.querySelector<SVGElement>('.ico-sun');
 let lyricsState: LyricsState = createIdleLyricsState();
 let playback: PlaybackState = createIdlePlaybackState();
 let lyricsSettings: LyricsSettings = createDefaultLyricsSettings();
-let currentTheme: 'light' | 'dark' = loadSavedTheme();
+let manualTheme: 'light' | 'dark' | null = loadSavedThemePreference();
+let taskbarTheme: TaskbarTheme | null = null;
+let currentTheme: 'light' | 'dark' = manualTheme ?? detectOsTheme();
 let loadedCoverUrl = '';
 let failedCoverUrl = '';
 let lastRenderedActiveKey = '';
+let lastRenderedCurrentText: string | null = null;
+let lastRenderedNextText: string | null = null;
+let lastSweepValue = '';
+let lastProgressWidth = '';
 let rafId: number | null = null;
 let lastProgressUpdateAt = 0;
-let taskbarHovered = false;
-let lastMouseThrough: boolean | null = null;
+let layoutRefreshRaf: number | null = null;
+let disposed = false;
+let unsubscribeLyrics: Unsubscribe | null = null;
+let unsubscribePlayback: Unsubscribe | null = null;
+let unsubscribeSettings: Unsubscribe | null = null;
+let unsubscribeTaskbarTheme: Unsubscribe | null = null;
+let unsubscribeThemeMedia: (() => void) | null = null;
+const uiEvents = new AbortController();
 
-function pushMouseThrough(ignore: boolean): void {
-  if (lastMouseThrough === ignore) return;
-  lastMouseThrough = ignore;
-  api.setMouseThrough(ignore);
-}
-
-function setTaskbarHovered(hovered: boolean): void {
-  if (taskbarHovered !== hovered) {
-    taskbarHovered = hovered;
-    card.classList.toggle('is-hovered', hovered);
-  }
-  if (lyricsSettings.surface === 'taskbar' && !lyricsSettings.locked) {
-    pushMouseThrough(!hovered);
-  }
-}
-
-function loadSavedTheme(): 'light' | 'dark' {
+function loadSavedThemePreference(): 'light' | 'dark' | null {
   try {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
   } catch {
-    // Fall through to OS theme detection.
+    // Storage may be unavailable in restricted sessions.
   }
-  if (
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  ) {
-    return 'dark';
+  return null;
+}
+
+function detectOsTheme(): 'light' | 'dark' {
+  try {
+    if (
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+    ) {
+      return 'dark';
+    }
+  } catch {
+    // Fall through to light.
   }
   return 'light';
+}
+
+function resolveEnvironmentTheme(): 'light' | 'dark' {
+  if (lyricsSettings.surface === 'taskbar' && taskbarTheme) {
+    return taskbarTheme;
+  }
+  return detectOsTheme();
+}
+
+function watchOsThemeChanges(): void {
+  if (unsubscribeThemeMedia) return;
+  try {
+    if (typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    if (typeof media.addEventListener !== 'function') return;
+    const listener = (): void => {
+      if (!manualTheme) applyTheme();
+    };
+    media.addEventListener('change', listener);
+    unsubscribeThemeMedia = () => media.removeEventListener('change', listener);
+  } catch {
+    // Theme change media query is a best-effort enhancement.
+  }
 }
 
 function saveTheme(theme: 'light' | 'dark'): void {
@@ -147,6 +182,7 @@ function resolvePlayedColor(accent: string, theme: 'light' | 'dark'): string {
 }
 
 function applyTheme(): void {
+  currentTheme = manualTheme ?? resolveEnvironmentTheme();
   root.dataset.theme = currentTheme;
   moonIcon?.toggleAttribute('hidden', currentTheme === 'dark');
   sunIcon?.toggleAttribute('hidden', currentTheme !== 'dark');
@@ -178,23 +214,15 @@ function renderCover(url: string): void {
   }
 }
 
-coverImg.addEventListener('load', () => {
-  if (loadedCoverUrl && coverImg.getAttribute('src') === loadedCoverUrl) {
-    cover.classList.add('has-image');
-  }
-});
-
-coverImg.addEventListener('error', () => {
-  if (loadedCoverUrl) {
-    failedCoverUrl = loadedCoverUrl;
-    loadedCoverUrl = '';
-    cover.classList.remove('has-image');
-    coverImg.removeAttribute('src');
-  }
-});
-
 function setLineText(element: HTMLElement, text: string): void {
   if (element.textContent !== text) element.textContent = text;
+}
+
+function setNextLineText(text: string): void {
+  setLineText(nextLineText, text);
+  const empty = text.length === 0;
+  if (nextLine.hidden !== empty) nextLine.hidden = empty;
+  nextLine.classList.toggle('is-empty', empty);
 }
 
 function triggerLineGlide(key: string): void {
@@ -208,7 +236,10 @@ function triggerLineGlide(key: string): void {
 
 function setSweepPercent(percent: number): void {
   const clamped = Math.min(100, Math.max(0, percent));
-  currentLineText.style.setProperty('--sweep', `${clamped.toFixed(1)}%`);
+  const value = `${clamped.toFixed(1)}%`;
+  if (value === lastSweepValue) return;
+  lastSweepValue = value;
+  currentLineText.style.setProperty('--sweep', value);
 }
 
 function updateTrackProgress(nowTime: number): void {
@@ -219,88 +250,150 @@ function updateTrackProgress(nowTime: number): void {
     playback.duration > 0 && Number.isFinite(playback.duration)
       ? Math.min(1, Math.max(0, nowTime / playback.duration))
       : 0;
-  progressFill.style.width = `${(ratio * 100).toFixed(1)}%`;
+  const value = `${(ratio * 100).toFixed(1)}%`;
+  if (value === lastProgressWidth) return;
+  lastProgressWidth = value;
+  progressFill.style.width = value;
 }
 
-function renderLyricsFrame(): void {
+const scrollController = createScrollController({
+  elements: {
+    card,
+    currentLine: currentLineWrap,
+    currentText: currentLineText,
+    nextLine,
+    nextText: nextLineText,
+  },
+  onNeedsRefresh: () => scheduleLayoutRefresh(),
+});
+
+let dragController: DragController | null = null;
+const taskbarHover = createTaskbarHoverController({
+  card,
+  api,
+  getSurface: () => lyricsSettings.surface,
+  isLocked: () => lyricsSettings.locked,
+  isDragging: () => dragController?.isDragging() === true,
+  onLayoutChanged: () => {
+    scrollController.markDirty();
+    scheduleLayoutRefresh();
+  },
+});
+dragController = createDragController({
+  card,
+  api,
+  isLocked: () => lyricsSettings.locked,
+  windowTarget: window,
+  onDragFinished: (event) => {
+    taskbarHover.syncMode(
+      event ? { clientX: event.clientX, clientY: event.clientY } : null,
+    );
+  },
+});
+
+function renderLyricsFrame(frameNow: number = performance.now()): void {
+  if (disposed) return;
   const title = (lyricsState.title || playback.title).trim();
   const artist = (lyricsState.artist || playback.artist).trim();
   const nowTime = effectiveTime();
   updateTrackProgress(nowTime);
 
-  if (lyricsState.status === 'idle' && !title) {
-    setLineText(currentLineText, 'MiguDesktop · 等待播放');
-    setLineText(nextLine, '打开咪咕音乐播放任意歌曲即可同步歌词');
-    setSweepPercent(100);
-    lastRenderedActiveKey = 'idle';
-    return;
-  }
+  let currentText = '';
+  let nextText = '';
+  let sweepPercent = 100;
+  let syncActive = false;
+  let activeIndex = -1;
 
-  if (lyricsState.status === 'empty') {
+  if (lyricsState.status === 'idle' && !title) {
+    currentText = 'MiguDesktop · 等待播放';
+    nextText = '打开咪咕音乐播放任意歌曲即可同步歌词';
+    lastRenderedActiveKey = 'idle';
+  } else if (lyricsState.status === 'empty') {
     const headline = `${title}${artist ? ` - ${artist}` : ''}`;
     triggerLineGlide(`empty:${headline}`);
-    setLineText(currentLineText, headline);
-    setLineText(nextLine, '纯音乐 · 暂无歌词');
-    setSweepPercent(100);
-    return;
-  }
-
-  if (lyricsState.status === 'loading') {
+    currentText = headline;
+    nextText = '纯音乐 · 暂无歌词';
+  } else if (lyricsState.status === 'loading') {
     const headline = `${title}${artist ? ` - ${artist}` : ''}`;
     triggerLineGlide(`loading:${headline}`);
-    setLineText(currentLineText, headline);
-    setLineText(nextLine, '正在同步歌词…');
-    setSweepPercent(100);
-    return;
-  }
-
-  if (lyricsState.status === 'ready' && lyricsState.lines.length > 0) {
+    currentText = headline;
+    nextText = '正在同步歌词…';
+  } else if (lyricsState.status === 'ready' && lyricsState.lines.length > 0) {
     const lines = lyricsState.lines;
-    const activeIndex = findActiveLyricIndex(lines, nowTime);
+    activeIndex = findActiveLyricIndex(lines, nowTime);
     if (activeIndex < 0) {
       const firstText = lines[0]?.text ?? '';
       triggerLineGlide(`pre:${lyricsState.trackKey}:${firstText}`);
-      setLineText(currentLineText, firstText);
-      setLineText(nextLine, lines[1]?.text ?? '');
+      currentText = firstText;
+      nextText = lines[1]?.text ?? '';
       // Pre-intro: keep line subtly unplayed before first timestamp hits.
-      setSweepPercent(0);
-      return;
+      sweepPercent = 0;
+    } else {
+      const active = lines[activeIndex]!;
+      const upcoming = lines[activeIndex + 1];
+      triggerLineGlide(`${lyricsState.trackKey}:${activeIndex}:${active.text}`);
+      currentText = active.text;
+      nextText = upcoming?.text ?? '';
+
+      const rawDuration = upcoming
+        ? upcoming.time - active.time
+        : playback.duration > active.time
+          ? Math.min(8, playback.duration - active.time)
+          : 4;
+      const lineDuration = Math.min(14, Math.max(0.6, rawDuration));
+      const sweep = ((nowTime - active.time) / lineDuration) * 100;
+      sweepPercent = sweep;
+      syncActive = playback.isPlaying === true;
     }
-
-    const active = lines[activeIndex]!;
-    const upcoming = lines[activeIndex + 1];
-    triggerLineGlide(`${lyricsState.trackKey}:${activeIndex}:${active.text}`);
-    setLineText(currentLineText, active.text);
-    setLineText(nextLine, upcoming?.text ?? '');
-
-    const rawDuration = upcoming
-      ? upcoming.time - active.time
-      : playback.duration > active.time
-        ? Math.min(8, playback.duration - active.time)
-        : 4;
-    const lineDuration = Math.min(14, Math.max(0.6, rawDuration));
-    const sweep = ((nowTime - active.time) / lineDuration) * 100;
-    setSweepPercent(sweep);
-    return;
+  } else {
+    const fallback = title
+      ? `${title}${artist ? ` - ${artist}` : ''}`
+      : 'MiguDesktop · 等待播放';
+    triggerLineGlide(`fallback:${fallback}`);
+    currentText = fallback;
+    nextText = '';
   }
 
-  const fallback = title ? `${title}${artist ? ` - ${artist}` : ''}` : 'MiguDesktop · 等待播放';
-  triggerLineGlide(`fallback:${fallback}`);
-  setLineText(currentLineText, fallback);
-  setLineText(nextLine, '');
-  setSweepPercent(100);
+  const currentChanged = lastRenderedCurrentText !== currentText;
+  const nextChanged = lastRenderedNextText !== nextText;
+  if (currentChanged) setLineText(currentLineText, currentText);
+  if (nextChanged) setNextLineText(nextText);
+  lastRenderedCurrentText = currentText;
+  lastRenderedNextText = nextText;
+  setSweepPercent(sweepPercent);
+
+  const lineIdentity = `${lyricsState.status}|${lyricsState.trackKey}|${activeIndex}`;
+  const currentKey = `${syncActive ? 'sync' : 'static'}|${lineIdentity}|${currentText}`;
+  const nextKey = `next|${lineIdentity}|${nextText}`;
+
+  if (currentChanged) scrollController.resetCurrent();
+  if (nextChanged) scrollController.resetNext();
+  scrollController.update({
+    now: frameNow,
+    currentKey,
+    nextKey,
+    currentSyncActive: syncActive,
+    sweepRatio: Math.min(1, Math.max(0, sweepPercent / 100)),
+  });
+}
+
+function shouldRunLyricAnimation(): boolean {
+  if (disposed || document.hidden) return false;
+  if (playback.isPlaying === true && lyricsState.status === 'ready') return true;
+  if (scrollController.isReducedMotion()) return false;
+  return scrollController.isAnyOverflowing();
 }
 
 function syncAnimationLoop(): void {
-  const shouldAnimate =
-    playback.isPlaying === true && lyricsState.status === 'ready';
+  if (disposed) return;
+  const shouldAnimate = shouldRunLyricAnimation();
   if (shouldAnimate && rafId === null) {
-    const tick = (): void => {
-      renderLyricsFrame();
-      if (playback.isPlaying && lyricsState.status === 'ready') {
+    const tick = (timestamp: number): void => {
+      rafId = null;
+      if (!shouldRunLyricAnimation()) return;
+      renderLyricsFrame(timestamp);
+      if (shouldRunLyricAnimation()) {
         rafId = window.requestAnimationFrame(tick);
-      } else {
-        rafId = null;
       }
     };
     rafId = window.requestAnimationFrame(tick);
@@ -308,6 +401,18 @@ function syncAnimationLoop(): void {
     window.cancelAnimationFrame(rafId);
     rafId = null;
   }
+}
+
+function scheduleLayoutRefresh(): void {
+  if (disposed) return;
+  scrollController.markDirty();
+  if (layoutRefreshRaf !== null) return;
+  layoutRefreshRaf = window.requestAnimationFrame(() => {
+    layoutRefreshRaf = null;
+    if (disposed) return;
+    renderLyricsFrame();
+    syncAnimationLoop();
+  });
 }
 
 function renderPlaybackControls(): void {
@@ -347,14 +452,11 @@ function applySettings(): void {
   const surfaceTarget = isTaskbar ? '悬浮桌面歌词' : '任务栏歌词';
   surfaceBtn.title = `切换为${surfaceTarget}`;
   surfaceBtn.setAttribute('aria-label', `切换为${surfaceTarget}`);
-  if (!isTaskbar || settings.locked) {
-    taskbarHovered = false;
-    card.classList.remove('is-hovered');
-    lastMouseThrough = null;
-  } else {
-    pushMouseThrough(!taskbarHovered);
-  }
+
+  taskbarHover.syncMode();
+  scrollController.markDirty();
   renderLyricsFrame();
+  syncAnimationLoop();
 }
 
 function applyPlayback(state: PlaybackState): void {
@@ -364,143 +466,155 @@ function applyPlayback(state: PlaybackState): void {
   syncAnimationLoop();
 }
 
-prevBtn.addEventListener('click', () => runCommand('previous'));
-playBtn.addEventListener('click', () => {
-  if (!playback.canControl) return;
-  playback = {
-    ...playback,
-    isPlaying: !playback.isPlaying,
-    updatedAt: Date.now(),
-  };
-  renderPlaybackControls();
-  renderLyricsFrame();
-  syncAnimationLoop();
-  runCommand('playPause');
-});
-nextBtn.addEventListener('click', () => runCommand('next'));
-fontDownBtn.addEventListener('click', () => runCommand('fontDown'));
-fontUpBtn.addEventListener('click', () => runCommand('fontUp'));
-modeBtn.addEventListener('click', () => runCommand('toggleMode'));
-surfaceBtn.addEventListener('click', () => runCommand('toggleSurface'));
-themeBtn.addEventListener('click', () => {
-  currentTheme = currentTheme === 'light' ? 'dark' : 'light';
-  saveTheme(currentTheme);
-  applyTheme();
-});
-lockBtn.addEventListener('click', () => runCommand('lock'));
-closeBtn.addEventListener('click', () => runCommand('close'));
-
-// Pure JS pointer drag via Electron cursor screen coordinates. Avoids Windows 11
-// DWM painting a ghost caption bar when dragging transparent frameless windows
-// with `-webkit-app-region: drag`.
-let activeDragPointerId: number | null = null;
-
-card.addEventListener('pointerdown', (event: PointerEvent) => {
-  if (event.button !== 0 || lyricsSettings.locked) return;
-  const target = event.target as HTMLElement | null;
-  if (target?.closest('.lyrics-toolbar, button')) return;
-  activeDragPointerId = event.pointerId;
-  card.classList.add('is-dragging');
-  try {
-    card.setPointerCapture(event.pointerId);
-  } catch {
-    // Ignore pointer capture failures if pointer already ended.
+function cleanupRenderer(): void {
+  if (disposed) return;
+  disposed = true;
+  unsubscribeLyrics?.();
+  unsubscribePlayback?.();
+  unsubscribeSettings?.();
+  unsubscribeTaskbarTheme?.();
+  unsubscribeThemeMedia?.();
+  unsubscribeLyrics = null;
+  unsubscribePlayback = null;
+  unsubscribeSettings = null;
+  unsubscribeTaskbarTheme = null;
+  unsubscribeThemeMedia = null;
+  uiEvents.abort();
+  if (rafId !== null) {
+    window.cancelAnimationFrame(rafId);
+    rafId = null;
   }
-  api.startDrag();
-});
-
-card.addEventListener('pointermove', (event: PointerEvent) => {
-  if (activeDragPointerId === null || event.pointerId !== activeDragPointerId) {
-    return;
+  if (layoutRefreshRaf !== null) {
+    window.cancelAnimationFrame(layoutRefreshRaf);
+    layoutRefreshRaf = null;
   }
-  api.dragMove();
-});
+  taskbarHover.dispose();
+  dragController?.dispose();
+  dragController = null;
+  scrollController.dispose();
+}
 
-function finishDrag(event?: PointerEvent): void {
-  if (activeDragPointerId === null) {
-    return;
-  }
-  if (event && event.pointerId !== activeDragPointerId) return;
-  const pointerId = activeDragPointerId;
-  activeDragPointerId = null;
-  card.classList.remove('is-dragging');
-  try {
-    if (card.hasPointerCapture(pointerId)) {
-      card.releasePointerCapture(pointerId);
+const uiListenerOptions: AddEventListenerOptions = {
+  signal: uiEvents.signal,
+};
+
+coverImg.addEventListener(
+  'load',
+  () => {
+    if (loadedCoverUrl && coverImg.getAttribute('src') === loadedCoverUrl) {
+      cover.classList.add('has-image');
     }
-  } catch {
-    // Ignore capture release errors.
-  }
-  api.endDrag();
-  if (lyricsSettings.surface === 'taskbar' && !lyricsSettings.locked) {
-    setTaskbarHovered(
-      event
-        ? isPointInsideTaskbarCard(event.clientX, event.clientY)
-        : false,
-    );
-  }
-}
+  },
+  uiListenerOptions,
+);
 
-card.addEventListener('pointerup', finishDrag);
-card.addEventListener('pointercancel', finishDrag);
-card.addEventListener('lostpointercapture', (event) => {
-  if (activeDragPointerId === event.pointerId) finishDrag(event);
-});
-window.addEventListener('blur', () => {
-  finishDrag();
-});
+coverImg.addEventListener(
+  'error',
+  () => {
+    if (loadedCoverUrl) {
+      failedCoverUrl = loadedCoverUrl;
+      loadedCoverUrl = '';
+      cover.classList.remove('has-image');
+      coverImg.removeAttribute('src');
+    }
+  },
+  uiListenerOptions,
+);
 
-function isPointInsideTaskbarCard(clientX: number, clientY: number): boolean {
-  const rect = card.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
-  return (
-    clientX >= rect.left &&
-    clientX <= rect.right &&
-    clientY >= rect.top &&
-    clientY <= rect.bottom
-  );
-}
+prevBtn.addEventListener('click', () => runCommand('previous'), uiListenerOptions);
+playBtn.addEventListener(
+  'click',
+  () => {
+    if (!playback.canControl) return;
+    playback = {
+      ...playback,
+      isPlaying: !playback.isPlaying,
+      updatedAt: Date.now(),
+    };
+    renderPlaybackControls();
+    renderLyricsFrame();
+    syncAnimationLoop();
+    runCommand('playPause');
+  },
+  uiListenerOptions,
+);
+nextBtn.addEventListener('click', () => runCommand('next'), uiListenerOptions);
+fontDownBtn.addEventListener(
+  'click',
+  () => runCommand('fontDown'),
+  uiListenerOptions,
+);
+fontUpBtn.addEventListener(
+  'click',
+  () => runCommand('fontUp'),
+  uiListenerOptions,
+);
+modeBtn.addEventListener(
+  'click',
+  () => runCommand('toggleMode'),
+  uiListenerOptions,
+);
+surfaceBtn.addEventListener(
+  'click',
+  () => runCommand('toggleSurface'),
+  uiListenerOptions,
+);
+themeBtn.addEventListener(
+  'click',
+  () => {
+    manualTheme = currentTheme === 'light' ? 'dark' : 'light';
+    currentTheme = manualTheme;
+    saveTheme(manualTheme);
+    applyTheme();
+  },
+  uiListenerOptions,
+);
+lockBtn.addEventListener('click', () => runCommand('lock'), uiListenerOptions);
+closeBtn.addEventListener('click', () => runCommand('close'), uiListenerOptions);
+document.addEventListener(
+  'visibilitychange',
+  () => {
+    if (disposed) return;
+    if (!document.hidden) {
+      taskbarHover.syncMode();
+      scrollController.markDirty();
+      renderLyricsFrame();
+    }
+    syncAnimationLoop();
+  },
+  uiListenerOptions,
+);
 
-// In taskbar mode, only the shrink-wrapped cover + lyrics content activates
-// hover/toolbar and intercepts clicks; empty space to the right stays
-// click-through so Windows tray icons underneath remain unaffected.
-window.addEventListener('mousemove', (event: MouseEvent) => {
-  if (lyricsSettings.surface !== 'taskbar' || lyricsSettings.locked) return;
-  if (activeDragPointerId !== null) {
-    setTaskbarHovered(true);
-    return;
-  }
-  setTaskbarHovered(isPointInsideTaskbarCard(event.clientX, event.clientY));
-});
-
-document.addEventListener('mouseleave', () => {
-  if (lyricsSettings.surface !== 'taskbar' || lyricsSettings.locked) return;
-  if (activeDragPointerId !== null) return;
-  setTaskbarHovered(false);
-});
-
-api.onLyricsState((state) => {
+unsubscribeLyrics = api.onLyricsState((state) => {
   lyricsState = state;
   renderPlaybackControls();
   renderLyricsFrame();
   syncAnimationLoop();
 });
-api.onPlaybackChanged((state) => {
+unsubscribePlayback = api.onPlaybackChanged((state) => {
   applyPlayback(state);
 });
-api.onSettingsChanged((settings) => {
+unsubscribeSettings = api.onSettingsChanged((settings) => {
   lyricsSettings = settings;
   applySettings();
 });
+unsubscribeTaskbarTheme = api.onTaskbarThemeChanged((theme) => {
+  taskbarTheme = theme;
+  if (!manualTheme) applyTheme();
+});
 
+window.addEventListener('beforeunload', cleanupRenderer, { once: true });
+watchOsThemeChanges();
 applyTheme();
 
 api
   .getSnapshot()
   .then((snapshot) => {
+    if (disposed) return;
     lyricsState = snapshot.lyrics;
     playback = snapshot.playback;
     lyricsSettings = snapshot.settings;
+    taskbarTheme = snapshot.taskbarTheme ?? null;
     applySettings();
     renderPlaybackControls();
     renderLyricsFrame();

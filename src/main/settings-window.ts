@@ -18,6 +18,7 @@ export class SettingsWindowController {
   private win: BrowserWindow | null = null;
   private loaded = false;
   private pendingShow = false;
+  private hiddenNotified = false;
 
   constructor(private readonly options: SettingsWindowOptions) {}
 
@@ -64,12 +65,12 @@ export class SettingsWindowController {
         sandbox: true,
         webviewTag: false,
         spellcheck: false,
-        backgroundThrottling: false,
       },
     });
 
     this.win = win;
     this.loaded = false;
+    this.hiddenNotified = false;
     win.setMenu(null);
     try {
       win.setMenuBarVisibility(false);
@@ -92,18 +93,13 @@ export class SettingsWindowController {
     win.once('ready-to-show', markLoadedAndReveal);
     win.webContents.once('did-finish-load', markLoadedAndReveal);
 
-    win.on('close', (event) => {
-      if (this.options.isQuitting()) return;
-      event.preventDefault();
-      this.hide();
-    });
     win.on('closed', () => {
       if (this.win === win) {
         this.win = null;
         this.loaded = false;
         this.pendingShow = false;
       }
-      this.options.onHidden?.();
+      this.notifyHiddenOnce();
     });
 
     void win.loadFile(this.options.htmlPath).catch((error: unknown) => {
@@ -132,7 +128,24 @@ export class SettingsWindowController {
 
   hide(): void {
     this.pendingShow = false;
-    if (this.win && !this.win.isDestroyed()) this.win.hide();
+    const win = this.win;
+    if (win && !win.isDestroyed()) {
+      try {
+        win.destroy();
+        return;
+      } catch {
+        if (this.win === win) {
+          this.win = null;
+          this.loaded = false;
+        }
+      }
+    }
+    this.notifyHiddenOnce();
+  }
+
+  private notifyHiddenOnce(): void {
+    if (this.hiddenNotified) return;
+    this.hiddenNotified = true;
     this.options.onHidden?.();
   }
 

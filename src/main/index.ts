@@ -55,6 +55,10 @@ import {
 } from '../shared/security-policy';
 import { ConfigStore } from './config-store';
 import { registerIpcHandlers, type IpcRuntime } from './ipc-handlers';
+import {
+  planLyricsWindowSync,
+  type LyricsWindowSyncPlan,
+} from './lyrics-sync';
 import { LyricsWindowController } from './lyrics-window';
 import { MainWindowController } from './main-window';
 import { MiniPlayerController } from './mini-player-window';
@@ -186,6 +190,7 @@ async function bootstrap(): Promise<void> {
   let lyricsState: LyricsState = createIdleLyricsState();
   let lyricsRequestSeq = 0;
   let lastBridgeLyricsKey = '';
+  let lastSyncedLyricsSettings: LyricsSettings | null = null;
   const lyricsLinesCache = new Map<string, LyricLine[]>();
   const lyricsFetchInFlight = new Map<string, Promise<LyricLine[]>>();
   let activeMode: SurfaceMode = 'main';
@@ -240,7 +245,10 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  const persistSettings = (next: Settings): Settings => {
+  const persistSettings = (
+    next: Settings,
+    options: { selfPositionWrite?: boolean } = {},
+  ): Settings => {
     const previousAudioQuality = settings.audioQuality;
     try {
       settings = configStore.set(next);
@@ -256,7 +264,7 @@ async function bootstrap(): Promise<void> {
       mainWindowController?.sendAudioQuality(settings.audioQuality);
     }
     trayManager?.refresh();
-    syncLyricsWindowState();
+    syncLyricsWindowState(options);
     return cloneSettings(settings);
   };
 
@@ -298,25 +306,59 @@ async function bootstrap(): Promise<void> {
     lyricsWindowController?.sendLyricsState(lyricsState);
   }
 
-  function syncLyricsWindowState(): void {
-    if (lyricsWindowController) {
+  function applyLyricsWindowSyncPlan(plan: LyricsWindowSyncPlan): void {
+    if (plan.skip || !lyricsWindowController) return;
+    if (plan.setLocked) {
       lyricsWindowController.setLocked(settings.lyrics.locked);
-      lyricsWindowController.sendSettings(cloneLyricsSettings(settings.lyrics));
-      if (settings.lyrics.visible) {
-        if (!lyricsWindowController.isVisible()) lyricsWindowController.show();
-        else lyricsWindowController.syncLayout();
-        lyricsWindowController.sendLyricsState(cloneLyricsState(lyricsState));
-        lyricsWindowController.sendPlayback({ ...playbackState });
-      } else {
-        lyricsWindowController.hide();
-      }
     }
-    mainWindowController?.sendLyricsVisibility(settings.lyrics.visible);
+    if (plan.layoutAction === 'show') {
+      lyricsWindowController.show();
+    } else if (plan.layoutAction === 'sync') {
+      lyricsWindowController.syncLayout();
+    } else if (plan.layoutAction === 'hide') {
+      lyricsWindowController.hide();
+    }
+    // Push after layout so a hidden-but-reused window becomes visible before
+    // send* runs; the controller intentionally drops IPC while hidden.
+    if (plan.sendSettings) {
+      lyricsWindowController.sendSettings(cloneLyricsSettings(settings.lyrics));
+    }
+    if (plan.resendLyricsState) {
+      lyricsWindowController.sendLyricsState(cloneLyricsState(lyricsState));
+    }
+    if (plan.resendPlayback) {
+      lyricsWindowController.sendPlayback({ ...playbackState });
+    }
+  }
+
+  function syncLyricsWindowState(
+    options: { selfPositionWrite?: boolean } = {},
+  ): void {
+    if (!lyricsWindowController) {
+      mainWindowController?.sendLyricsVisibility(settings.lyrics.visible);
+      return;
+    }
+    const plan = planLyricsWindowSync({
+      previous: lastSyncedLyricsSettings,
+      next: settings.lyrics,
+      windowExists: lyricsWindowController.getWebContents() !== null,
+      windowVisible: lyricsWindowController.isVisible(),
+      selfPositionWrite: options.selfPositionWrite === true,
+    });
+    if (plan.skip && !plan.updateSyncedSettings) return;
+    applyLyricsWindowSyncPlan(plan);
+    if (plan.updateSyncedSettings) {
+      lastSyncedLyricsSettings = cloneLyricsSettings(settings.lyrics);
+    }
+    if (plan.updateMainVisibility) {
+      mainWindowController?.sendLyricsVisibility(settings.lyrics.visible);
+    }
   }
 
   function updateLyricsSettings(
     patch: Partial<LyricsSettings>,
     allowPosition = false,
+    options: { selfPositionWrite?: boolean } = {},
   ): Settings {
     if (!isRecord(patch)) return cloneSettings(settings);
     const nextLyrics: LyricsSettings = { ...settings.lyrics };
@@ -387,7 +429,7 @@ async function bootstrap(): Promise<void> {
     ) {
       return cloneSettings(settings);
     }
-    return persistSettings({ ...settings, lyrics: nextLyrics });
+    return persistSettings({ ...settings, lyrics: nextLyrics }, options);
   }
 
   function toggleDesktopLyricsVisibility(): void {
@@ -761,13 +803,17 @@ async function bootstrap(): Promise<void> {
     savePosition: (position) => {
       const current = settings.lyrics.position;
       if (current && current.x === position.x && current.y === position.y) return;
-      updateLyricsSettings({ position }, true);
+      updateLyricsSettings({ position }, true, { selfPositionWrite: true });
     },
     getTaskbarAlign: () => settings.lyrics.taskbarAlign,
     getTaskbarOffsetX: () => settings.lyrics.taskbarOffsetX,
     saveTaskbarOffsetX: (offsetX) => {
       if (settings.lyrics.taskbarOffsetX === offsetX) return;
-      updateLyricsSettings({ taskbarOffsetX: offsetX });
+      updateLyricsSettings(
+        { taskbarOffsetX: offsetX },
+        false,
+        { selfPositionWrite: true },
+      );
     },
     getLocked: () => settings.lyrics.locked,
     onCloseRequested: () => {
@@ -992,6 +1038,7 @@ async function bootstrap(): Promise<void> {
       lyrics: cloneLyricsState(lyricsState),
       playback: { ...playbackState },
       settings: cloneLyricsSettings(settings.lyrics),
+      taskbarTheme: lyricsWindowController?.getTaskbarTheme() ?? null,
     }),
     handleLyricsCommand: (command) => {
       if (typeof command !== 'string') return;

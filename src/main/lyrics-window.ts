@@ -11,11 +11,13 @@ import type {
   PlaybackState,
   ScreenPoint,
   TaskbarLyricsAlign,
+  TaskbarTheme,
 } from '../shared/types';
 import { getBoundsDisplays } from './display';
 import {
   resolveLyricsPosition,
   resolveTaskbarLyricsBounds,
+  type BoundsDisplay,
 } from './window-bounds';
 import {
   Win32TaskbarIntegration,
@@ -34,10 +36,15 @@ export interface LyricsWindowOptions {
   getLocked: () => boolean;
   onCloseRequested: () => void;
   isQuitting: () => boolean;
+  idleDestroyDelayMs?: number;
 }
 
 const TASKBAR_FALLBACK_INTERVAL_MS = 500;
 const DRAG_IDLE_TIMEOUT_MS = 15_000;
+export const IDLE_DESTROY_DELAY_MS = 30_000;
+const UNLOCK_REASSERT_DELAY_MS = 80;
+const WM_INITMENU = 0x0116;
+const TRAY_AVOID_SAFETY_MARGIN_DIP = 12;
 
 /**
  * Transparent, always-on-top Desktop Lyrics overlay supporting two built-in
@@ -64,6 +71,7 @@ export class LyricsWindowController {
   private taskbarMouseThrough = true;
   private readonly taskbarIntegration: Win32TaskbarIntegration;
   private applyingBounds = false;
+  private applyingBoundsTimer: ReturnType<typeof setTimeout> | null = null;
   private displayListenerAttached = false;
   private recreating = false;
   private dragOrigin: {
@@ -71,8 +79,15 @@ export class LyricsWindowController {
     cursorY: number;
     winX: number;
     winY: number;
+    displays: BoundsDisplay[];
+    trayAvoidRightPx: number | null;
   } | null = null;
   private dragTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleDestroyTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleDestroying = false;
+  private unlockReassertTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastPushedTaskbarTheme: TaskbarTheme | null | undefined = undefined;
+  private readonly idleDestroyDelayMs: number;
 
   private readonly onDisplayMetricsChanged = (): void => {
     if (this.win && !this.win.isDestroyed() && this.win.isVisible()) {
@@ -81,6 +96,10 @@ export class LyricsWindowController {
   };
 
   constructor(private readonly options: LyricsWindowOptions) {
+    this.idleDestroyDelayMs = Math.max(
+      0,
+      options.idleDestroyDelayMs ?? IDLE_DESTROY_DELAY_MS,
+    );
     this.taskbarIntegration = new Win32TaskbarIntegration({
       getHwnd: () => this.getNativeHandle(),
       isEnabled: () => this.isTaskbarSupportNeeded(),
@@ -88,7 +107,73 @@ export class LyricsWindowController {
       onFullscreenChanged: (yielded) => {
         this.applyTaskbarFullscreenYield(yielded);
       },
+      onTaskbarThemeChanged: (theme) => {
+        this.sendTaskbarTheme(theme);
+      },
     });
+  }
+
+  /**
+   * Taskbar tray-avoidance right edge in DIP (12 DIP safety margin included).
+   * Returns null on non-Windows or when TrayNotifyWnd / DIP conversion fails.
+   */
+  private resolveTrayAvoidRightPx(): number | null {
+    if (process.platform !== 'win32') return null;
+    try {
+      const rect = this.taskbarIntegration.getTrayNotifyRect();
+      if (!rect || !Number.isFinite(rect.x) || rect.width <= 0) return null;
+      const physicalRect = {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+      };
+      let trayLeftDip: number | null = null;
+      const screenApi = screen as unknown as {
+        screenToDipRect?: (
+          window: unknown,
+          rect: typeof physicalRect,
+        ) => { x: number; y: number; width: number; height: number } | null;
+        getDisplayMatching?: (rect: typeof physicalRect) => {
+          scaleFactor?: number;
+        } | null;
+        getPrimaryDisplay?: () => { scaleFactor?: number } | null;
+      };
+      if (typeof screenApi.screenToDipRect === 'function') {
+        try {
+          const dip = screenApi.screenToDipRect(null, physicalRect);
+          if (dip && Number.isFinite(dip.x)) trayLeftDip = dip.x;
+        } catch {
+          // Fall back to scaleFactor conversion below.
+        }
+      }
+      if (trayLeftDip === null) {
+        let scaleFactor = 1;
+        try {
+          const display =
+            typeof screenApi.getDisplayMatching === 'function'
+              ? screenApi.getDisplayMatching(physicalRect)
+              : typeof screenApi.getPrimaryDisplay === 'function'
+                ? screenApi.getPrimaryDisplay()
+                : null;
+          if (
+            display &&
+            typeof display.scaleFactor === 'number' &&
+            Number.isFinite(display.scaleFactor) &&
+            display.scaleFactor > 0
+          ) {
+            scaleFactor = display.scaleFactor;
+          }
+        } catch {
+          scaleFactor = 1;
+        }
+        trayLeftDip = rect.x / scaleFactor;
+      }
+      if (trayLeftDip === null || !Number.isFinite(trayLeftDip)) return null;
+      return Math.round(trayLeftDip - TRAY_AVOID_SAFETY_MARGIN_DIP);
+    } catch {
+      return null;
+    }
   }
 
   private ensureDisplayListener(): void {
@@ -155,11 +240,13 @@ export class LyricsWindowController {
     const surface = this.options.getSurface();
     const displays = getBoundsDisplays();
     if (surface === 'taskbar') {
+      const trayAvoidRightPx = this.resolveTrayAvoidRightPx();
       const rect = resolveTaskbarLyricsBounds(
         displays,
         this.options.getTaskbarAlign(),
         this.options.getTaskbarOffsetX(),
         TASKBAR_LYRICS_WIDTH,
+        trayAvoidRightPx,
       );
       return { surface, ...rect };
     }
@@ -210,7 +297,38 @@ export class LyricsWindowController {
     this.windowSurface = target.surface;
     this.windowSize = { width: target.width, height: target.height };
     this.loaded = false;
+    this.lastPushedTaskbarTheme = undefined;
     this.enforceTopmost(win);
+
+    if (process.platform === 'win32' && target.surface === 'taskbar') {
+      try {
+        const hookable = win as unknown as {
+          hookWindowMessage?: (
+            message: number,
+            callback: () => void,
+          ) => void;
+        };
+        if (typeof hookable.hookWindowMessage === 'function') {
+          hookable.hookWindowMessage(WM_INITMENU, () => {
+            try {
+              if (win.isDestroyed()) return;
+              win.setEnabled(false);
+              setImmediate(() => {
+                try {
+                  if (!win.isDestroyed()) win.setEnabled(true);
+                } catch {
+                  // Ignore re-enable failures if the window is closing.
+                }
+              });
+            } catch {
+              // Ignore native menu suppression failures.
+            }
+          });
+        }
+      } catch {
+        // WM_INITMENU suppression is a best-effort taskbar enhancement.
+      }
+    }
 
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => {
@@ -231,15 +349,24 @@ export class LyricsWindowController {
       this.schedulePositionSave(win);
     });
     win.on('close', (event) => {
-      if (this.options.isQuitting() || this.recreating) return;
+      if (
+        this.options.isQuitting() ||
+        this.recreating ||
+        this.idleDestroying
+      ) {
+        return;
+      }
       event.preventDefault();
       this.hide();
       this.options.onCloseRequested();
     });
     win.on('closed', () => {
       if (this.win !== win) return;
+      this.clearIdleDestroyTimer();
+      this.clearUnlockReassertTimer();
       this.stopTaskbarKeepalive();
       this.clearDragTimeout();
+      this.clearApplyingBoundsTimer();
       if (!this.recreating) this.detachDisplayListener();
       if (this.moveTimer !== null) {
         clearTimeout(this.moveTimer);
@@ -250,6 +377,7 @@ export class LyricsWindowController {
       this.windowSurface = null;
       this.windowSize = null;
       this.loaded = false;
+      this.idleDestroying = false;
       if (!this.recreating) this.pendingShow = false;
     });
 
@@ -261,8 +389,11 @@ export class LyricsWindowController {
 
   private recreateWindow(showAfter: boolean): void {
     const previous = this.win;
+    this.clearIdleDestroyTimer();
+    this.clearUnlockReassertTimer();
     this.stopTaskbarKeepalive();
     this.clearDragTimeout();
+    this.clearApplyingBoundsTimer();
     if (this.moveTimer !== null) {
       clearTimeout(this.moveTimer);
       this.moveTimer = null;
@@ -297,7 +428,7 @@ export class LyricsWindowController {
     }
     if (this.options.getSurface() === 'taskbar') {
       if (this.taskbarIntegration.hasNativeBackend()) {
-        this.taskbarIntegration.reassertTopmostIfNeeded(true);
+        this.taskbarIntegration.ensureAttached();
       } else {
         try {
           win.moveTop();
@@ -383,11 +514,50 @@ export class LyricsWindowController {
 
   /** Full cleanup for app shutdown (before-quit / will-quit). */
   disposeTaskbarIntegration(): void {
+    this.clearIdleDestroyTimer();
+    this.clearUnlockReassertTimer();
     this.stopTaskbarKeepalive();
     this.taskbarIntegration.dispose();
   }
 
-  private applyPositionOnly(win: BrowserWindow, x: number, y: number): void {
+  private clearIdleDestroyTimer(): void {
+    if (this.idleDestroyTimer !== null) {
+      clearTimeout(this.idleDestroyTimer);
+      this.idleDestroyTimer = null;
+    }
+  }
+
+  private clearUnlockReassertTimer(): void {
+    if (this.unlockReassertTimer !== null) {
+      clearTimeout(this.unlockReassertTimer);
+      this.unlockReassertTimer = null;
+    }
+  }
+
+  private scheduleIdleDestroy(): void {
+    this.clearIdleDestroyTimer();
+    const win = this.win;
+    if (!win || win.isDestroyed()) return;
+    this.idleDestroyTimer = setTimeout(() => {
+      this.idleDestroyTimer = null;
+      const current = this.win;
+      if (!current || current.isDestroyed() || current.isVisible()) return;
+      this.idleDestroying = true;
+      try {
+        current.destroy();
+      } catch {
+        this.idleDestroying = false;
+      }
+    }, this.idleDestroyDelayMs);
+  }
+
+  private applyPositionOnly(
+    win: BrowserWindow,
+    x: number,
+    y: number,
+    enforceTopmost = true,
+  ): void {
+    this.clearApplyingBoundsTimer();
     if (win.isDestroyed()) return;
     const size = this.windowSize;
     this.applyingBounds = true;
@@ -400,12 +570,21 @@ export class LyricsWindowController {
       } else {
         win.setPosition(x, y, false);
       }
-      this.enforceTopmost(win);
+      if (enforceTopmost) this.enforceTopmost(win);
     } finally {
-      setTimeout(() => {
+      this.applyingBoundsTimer = setTimeout(() => {
+        this.applyingBoundsTimer = null;
         this.applyingBounds = false;
       }, 60);
     }
+  }
+
+  private clearApplyingBoundsTimer(): void {
+    if (this.applyingBoundsTimer !== null) {
+      clearTimeout(this.applyingBoundsTimer);
+      this.applyingBoundsTimer = null;
+    }
+    this.applyingBounds = false;
   }
 
   private applyLockedState(win: BrowserWindow, locked: boolean): void {
@@ -449,11 +628,13 @@ export class LyricsWindowController {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
 
     if (this.options.getSurface() === 'taskbar') {
+      const trayAvoidRightPx = this.resolveTrayAvoidRightPx();
       const snapped = resolveTaskbarLyricsBounds(
         getBoundsDisplays(),
         this.options.getTaskbarAlign(),
         x,
         TASKBAR_LYRICS_WIDTH,
+        trayAvoidRightPx,
       );
       if (Math.round(y) !== snapped.y || Math.round(x) !== snapped.x) {
         this.applyPositionOnly(win, snapped.x, snapped.y);
@@ -513,15 +694,33 @@ export class LyricsWindowController {
     if (win.isDestroyed()) return;
     this.pendingShow = false;
     const target = this.computeTargetBounds();
-    this.applyPositionOnly(win, target.x, target.y);
-    this.applyLockedState(win, this.options.getLocked());
+    this.applyPositionOnly(win, target.x, target.y, false);
     if (win.isMinimized()) win.restore();
+    if (win.isDestroyed()) return;
     win.showInactive();
+    this.taskbarIntegration.ensureRenderWidgetVisible();
     this.enforceTopmost(win);
     this.syncTaskbarKeepalive();
+    const locked = this.options.getLocked();
+    if (
+      !locked &&
+      this.options.getSurface() === 'taskbar' &&
+      this.dragOrigin === null &&
+      this.taskbarMouseThrough
+    ) {
+      try {
+        // Force Electron's forwarding hook to be re-attached after hide().
+        win.setIgnoreMouseEvents(false);
+      } catch {
+        // Ignore mouse forwarding refresh failures.
+      }
+    }
+    this.applyLockedState(win, locked);
+    this.sendTaskbarTheme(this.getTaskbarTheme());
   }
 
   show(): void {
+    this.clearIdleDestroyTimer();
     const target = this.computeTargetBounds();
     if (
       this.win &&
@@ -535,18 +734,25 @@ export class LyricsWindowController {
     }
     const win = this.ensureWindow();
     this.pendingShow = true;
-    this.applyPositionOnly(win, target.x, target.y);
-    this.applyLockedState(win, this.options.getLocked());
-    if (this.loaded) this.reveal(win);
+    if (this.loaded) {
+      this.reveal(win);
+    } else {
+      this.applyPositionOnly(win, target.x, target.y);
+      this.applyLockedState(win, this.options.getLocked());
+    }
   }
 
   hide(): void {
     this.pendingShow = false;
+    this.clearUnlockReassertTimer();
     this.clearDragTimeout();
     this.dragOrigin = null;
+    this.taskbarMouseThrough = this.options.getSurface() === 'taskbar';
     this.stopTaskbarKeepalive();
     this.flushPendingPosition();
+    this.clearApplyingBoundsTimer();
     if (this.win && !this.win.isDestroyed()) this.win.hide();
+    this.scheduleIdleDestroy();
   }
 
   startDrag(): void {
@@ -557,6 +763,11 @@ export class LyricsWindowController {
     }
     const cursor = screen.getCursorScreenPoint();
     const [winX, winY] = this.win.getPosition();
+    const displays = getBoundsDisplays();
+    const trayAvoidRightPx =
+      this.options.getSurface() === 'taskbar'
+        ? this.resolveTrayAvoidRightPx()
+        : null;
     this.taskbarMouseThrough = false;
     this.clearDragTimeout();
     this.dragOrigin = {
@@ -564,6 +775,8 @@ export class LyricsWindowController {
       cursorY: cursor.y,
       winX,
       winY,
+      displays,
+      trayAvoidRightPx,
     };
     this.scheduleDragTimeout();
     this.applyLockedState(this.win, false);
@@ -590,10 +803,11 @@ export class LyricsWindowController {
     try {
       if (this.options.getSurface() === 'taskbar') {
         const snapped = resolveTaskbarLyricsBounds(
-          getBoundsDisplays(),
+          this.dragOrigin.displays,
           this.options.getTaskbarAlign(),
           nextX,
           TASKBAR_LYRICS_WIDTH,
+          this.dragOrigin.trayAvoidRightPx,
         );
         const width = this.windowSize?.width ?? snapped.width;
         const height = this.windowSize?.height ?? snapped.height;
@@ -643,6 +857,39 @@ export class LyricsWindowController {
     if (this.win && !this.win.isDestroyed()) {
       this.applyLockedState(this.win, locked);
     }
+    if (
+      !locked &&
+      this.win &&
+      !this.win.isDestroyed() &&
+      this.win.isVisible() &&
+      this.options.getSurface() === 'taskbar'
+    ) {
+      this.clearUnlockReassertTimer();
+      this.taskbarIntegration.ensureRenderWidgetVisible();
+      this.taskbarIntegration.ensureAboveTaskbar();
+      this.unlockReassertTimer = setTimeout(() => {
+        this.unlockReassertTimer = null;
+        const win = this.win;
+        if (
+          !win ||
+          win.isDestroyed() ||
+          !win.isVisible() ||
+          this.options.getSurface() !== 'taskbar'
+        ) {
+          return;
+        }
+        this.taskbarIntegration.ensureRenderWidgetVisible();
+        this.taskbarIntegration.ensureAboveTaskbar();
+      }, UNLOCK_REASSERT_DELAY_MS);
+    }
+  }
+
+  getTaskbarTheme(): TaskbarTheme | null {
+    try {
+      return this.taskbarIntegration.getTaskbarTheme();
+    } catch {
+      return null;
+    }
   }
 
   isVisible(): boolean {
@@ -664,12 +911,16 @@ export class LyricsWindowController {
     );
   }
 
-  private send(channel: string, payload: unknown): void {
-    if (!this.win || this.win.isDestroyed()) return;
+  private send(channel: string, payload: unknown): boolean {
+    if (!this.win || this.win.isDestroyed() || !this.win.isVisible()) {
+      return false;
+    }
     try {
       this.win.webContents.send(channel, payload);
+      return true;
     } catch {
       // Renderer may be navigating/loading; it fetches a snapshot on mount.
+      return false;
     }
   }
 
@@ -683,5 +934,12 @@ export class LyricsWindowController {
 
   sendSettings(settings: LyricsSettings): void {
     this.send(IPC.EventLyricsSettingsChanged, settings);
+  }
+
+  sendTaskbarTheme(theme: TaskbarTheme | null): void {
+    if (this.lastPushedTaskbarTheme === theme) return;
+    if (this.send(IPC.EventTaskbarThemeChanged, theme)) {
+      this.lastPushedTaskbarTheme = theme;
+    }
   }
 }

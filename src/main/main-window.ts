@@ -50,6 +50,15 @@ const HIDE_CLIENT_LINK_CSS = `
 .migu-operation [title="意见反馈"],
 .migu-operation img[src*="feedback"] { display: none !important; }
 .migu-content_main > .top-banner-wrap, .top-banner-wrap { display: none !important; }
+/* Sidebar playlist "more" menu is rendered with Element Plus teleported=false
+   inside .migu-aside. Keep .aside-scroll-content as the vertical scroller but
+   let the non-scrolling aside frame paint this popover above .migu-content_main
+   and below official modals and the MiguDesktop audio-quality popover. */
+.migu-aside { overflow: visible !important; z-index: 10 !important; }
+.migu-aside .el-popper.operate-popover {
+  z-index: 2000 !important;
+  translate: 0 var(--migudesktop-sidebar-popover-shift-y, 0px);
+}
 #pageHeader { -webkit-app-region: drag !important; }
 #pageHeader button,
 #pageHeader a,

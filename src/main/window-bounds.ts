@@ -419,16 +419,27 @@ export function resolveTaskbarLyricsBounds(
   align: TaskbarLyricsAlign = 'left',
   savedX: number | null | undefined = null,
   preferredWidth: number = TASKBAR_LYRICS_WIDTH,
+  trayAvoidRightPx: number | null | undefined = null,
 ): Rect {
+  const hasTrayAvoid =
+    typeof trayAvoidRightPx === 'number' &&
+    Number.isFinite(trayAvoidRightPx);
+  const trayLimitRight = hasTrayAvoid
+    ? Math.round(trayAvoidRightPx as number)
+    : null;
   const primary = getPrimaryDisplay(displays);
   if (!primary) {
     const fallbackWidth = Math.max(240, Math.round(preferredWidth));
     const fallbackHeight = TASKBAR_LYRICS_DEFAULT_HEIGHT;
+    const canFitTray =
+      trayLimitRight !== null && trayLimitRight >= fallbackWidth;
     const x =
       typeof savedX === 'number' && Number.isFinite(savedX)
         ? Math.round(savedX)
         : align === 'right'
-          ? Math.max(0, DEFAULT_WINDOW_SIZE.width - fallbackWidth - 220)
+          ? canFitTray
+            ? Math.max(0, trayLimitRight - fallbackWidth)
+            : Math.max(0, DEFAULT_WINDOW_SIZE.width - fallbackWidth - 220)
           : 12;
     return {
       x,
@@ -459,17 +470,24 @@ export function resolveTaskbarLyricsBounds(
 
   const maxWidth = Math.max(220, Math.floor(full.width * 0.42));
   const width = clampValue(Math.round(preferredWidth), 220, maxWidth);
-  const autoX =
-    align === 'right'
-      ? Math.round(full.x + Math.max(12, full.width - width - 220))
-      : Math.round(full.x + 12);
+  const canFitTray =
+    trayLimitRight !== null && trayLimitRight - full.x >= width;
+  const autoX = align === 'right'
+    ? canFitTray
+      ? trayLimitRight - width
+      : Math.round(full.x + Math.max(12, full.width - width - 220))
+    : Math.round(full.x + 12);
 
   const rawX =
     typeof savedX === 'number' && Number.isFinite(savedX) ? Math.round(savedX) : autoX;
+  const fullMaxX = Math.round(full.x + full.width - width);
+  const maxX = canFitTray
+    ? Math.min(fullMaxX, trayLimitRight - width)
+    : fullMaxX;
   const x = clampValue(
     rawX,
     Math.round(full.x),
-    Math.max(Math.round(full.x), Math.round(full.x + full.width - width)),
+    Math.max(Math.round(full.x), maxX),
   );
 
   return { x, y, width, height };

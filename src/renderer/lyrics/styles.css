@@ -158,6 +158,7 @@ button {
 .lyrics-stage {
   flex: 1 1 auto;
   min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -168,10 +169,28 @@ button {
 
 .lyric-line {
   max-width: 100%;
+  min-width: 0;
   margin: 0;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  text-overflow: clip;
+}
+
+.lyric-line.is-overflowing {
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0,
+    #000 4px,
+    #000 calc(100% - 4px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0,
+    #000 4px,
+    #000 calc(100% - 4px),
+    transparent 100%
+  );
 }
 
 .lyric-current {
@@ -183,11 +202,12 @@ button {
 
 .lyric-sweep {
   display: inline-block;
-  max-width: 100%;
+  max-width: none;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
+  text-overflow: clip;
   vertical-align: bottom;
+  transform: translateX(var(--scroll-x, 0px));
   background-image: linear-gradient(
     90deg,
     var(--lyric-played) 0%,
@@ -198,6 +218,16 @@ button {
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+
+.lyric-next-text {
+  display: inline-block;
+  max-width: none;
+  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+  vertical-align: bottom;
+  transform: translateX(var(--scroll-x, 0px));
 }
 
 .lyric-current.is-entering {
@@ -225,6 +255,7 @@ button {
 }
 
 .lyric-next:empty,
+.lyric-next.is-empty,
 .lyrics-root[data-mode="single"] .lyric-next {
   display: none;
 }
@@ -436,5 +467,10 @@ button {
   *::after {
     transition-duration: 0ms !important;
     animation-duration: 0ms !important;
+  }
+
+  .lyric-sweep,
+  .lyric-next-text {
+    transform: none !important;
   }
 }

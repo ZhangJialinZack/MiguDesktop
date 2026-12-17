@@ -63,6 +63,15 @@ const CLIENT_LINK_HIDE_CSS = `
 .migu-operation [title="意见反馈"],
 .migu-operation img[src*="feedback"] { display: none !important; }
 .migu-content_main > .top-banner-wrap, .top-banner-wrap { display: none !important; }
+/* Sidebar playlist "more" menu is rendered with Element Plus teleported=false
+   inside .migu-aside. Keep .aside-scroll-content as the vertical scroller but
+   let the non-scrolling aside frame paint this popover above .migu-content_main
+   and below official modals and the MiguDesktop audio-quality popover. */
+.migu-aside { overflow: visible !important; z-index: 10 !important; }
+.migu-aside .el-popper.operate-popover {
+  z-index: 2000 !important;
+  translate: 0 var(--migudesktop-sidebar-popover-shift-y, 0px);
+}
 #pageHeader { -webkit-app-region: drag !important; }
 #pageHeader button,
 #pageHeader a,
@@ -3052,6 +3061,7 @@ function observeDomMetadata(): void {
       ensureSettingsGearButton();
       ensureFooterControls();
       ensureNavigationControls();
+      scheduleSidebarPopoverFit();
       if (lastRawSnapshot) handleRawSnapshot(lastRawSnapshot);
     }, 500);
   };
@@ -3069,7 +3079,7 @@ function observeDomMetadata(): void {
         childList: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ['src', 'title', 'aria-label', 'class', 'style'],
+        attributeFilter: ['src', 'title', 'aria-label', 'class'],
       });
     } catch {
       // Observation is an enhancement; the audio bridge still works.
@@ -3095,6 +3105,142 @@ function ensureClientLinkHideStyle(): void {
     host.appendChild(style);
   } catch {
     // Falls back to the main-process insertCSS rule.
+  }
+}
+
+const SIDEBAR_POPOVER_SHIFT_VAR = '--migudesktop-sidebar-popover-shift-y';
+let sidebarPopoverFitRaf: number | null = null;
+let sidebarPopoverFitTimer: number | null = null;
+
+function getSidebarPopoverShift(popover: HTMLElement): number {
+  const raw = popover.style.getPropertyValue(SIDEBAR_POPOVER_SHIFT_VAR);
+  const value = Number.parseFloat(raw);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function setSidebarPopoverShift(popover: HTMLElement, value: number): void {
+  const rounded = Math.abs(value) < 0.5 ? 0 : Math.round(value * 2) / 2;
+  if (rounded === 0) {
+    if (popover.style.getPropertyValue(SIDEBAR_POPOVER_SHIFT_VAR) !== '') {
+      popover.style.removeProperty(SIDEBAR_POPOVER_SHIFT_VAR);
+    }
+    return;
+  }
+  if (Math.abs(getSidebarPopoverShift(popover) - rounded) >= 0.5) {
+    popover.style.setProperty(SIDEBAR_POPOVER_SHIFT_VAR, `${rounded}px`);
+  }
+}
+
+/**
+ * The playlist ⋮ popover is rendered with Element Plus teleported=false inside
+ * the sidebar. Its z-index/overflow fix lives in CLIENT_LINK_HIDE_CSS; this
+ * layout guard keeps the menu inside #pageContent vertically (above the footer
+ * and below the header) for playlist rows near the bottom of the scroll area.
+ */
+function fitSidebarOperatePopovers(): void {
+  try {
+    const pageContent = document.querySelector<HTMLElement>('#pageContent');
+    if (!pageContent) return;
+    const bounds = pageContent.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+    const minTop = bounds.top + 2;
+    const maxBottom = bounds.bottom - 2;
+    const popovers = document.querySelectorAll<HTMLElement>(
+      '.migu-aside .el-popper.operate-popover',
+    );
+    popovers.forEach((popover) => {
+      if (popover.hidden || popover.style.display === 'none') {
+        setSidebarPopoverShift(popover, 0);
+        return;
+      }
+      const style = window.getComputedStyle(popover);
+      if (style.display === 'none' || style.visibility === 'hidden') {
+        setSidebarPopoverShift(popover, 0);
+        return;
+      }
+      const currentShift = getSidebarPopoverShift(popover);
+      const rect = popover.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        setSidebarPopoverShift(popover, 0);
+        return;
+      }
+      const baseTop = rect.top - currentShift;
+      const baseBottom = rect.bottom - currentShift;
+      let nextShift = 0;
+      if (baseBottom > maxBottom) nextShift = maxBottom - baseBottom;
+      if (baseTop + nextShift < minTop) nextShift = minTop - baseTop;
+      setSidebarPopoverShift(popover, nextShift);
+    });
+  } catch {
+    // Layout guards must never interfere with the page.
+  }
+}
+
+function scheduleSidebarPopoverFit(): void {
+  try {
+    if (sidebarPopoverFitRaf === null) {
+      sidebarPopoverFitRaf = window.requestAnimationFrame(() => {
+        sidebarPopoverFitRaf = null;
+        fitSidebarOperatePopovers();
+      });
+    }
+    if (sidebarPopoverFitTimer !== null) {
+      window.clearTimeout(sidebarPopoverFitTimer);
+    }
+    sidebarPopoverFitTimer = window.setTimeout(() => {
+      sidebarPopoverFitTimer = null;
+      fitSidebarOperatePopovers();
+    }, 120);
+  } catch {
+    // Positioning fallback is best-effort.
+  }
+}
+
+function installSidebarPopoverFit(): void {
+  try {
+    const isSidebarTrigger = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      return Boolean(target.closest('.migu-aside .operate-trigger'));
+    };
+    document.addEventListener(
+      'mouseover',
+      (event) => {
+        if (isSidebarTrigger(event.target)) scheduleSidebarPopoverFit();
+      },
+      true,
+    );
+    document.addEventListener(
+      'click',
+      (event) => {
+        if (isSidebarTrigger(event.target)) scheduleSidebarPopoverFit();
+      },
+      true,
+    );
+    document.addEventListener(
+      'focusin',
+      (event) => {
+        if (isSidebarTrigger(event.target)) scheduleSidebarPopoverFit();
+      },
+      true,
+    );
+    document.addEventListener(
+      'scroll',
+      () => {
+        if (
+          document.querySelector(
+            '.migu-aside .el-popper.operate-popover:not([aria-hidden="true"])',
+          )
+        ) {
+          scheduleSidebarPopoverFit();
+        }
+      },
+      true,
+    );
+    window.addEventListener('resize', () => {
+      scheduleSidebarPopoverFit();
+    });
+  } catch {
+    // Enhanced positioning is best-effort.
   }
 }
 
@@ -4266,6 +4412,7 @@ if (isAllowedBridgePage()) {
   ensureSettingsGearButton();
   ensureFooterControls();
   ensureNavigationControls();
+  installSidebarPopoverFit();
   requestNavigationState();
   void ipcRenderer
     .invoke(IPC.BridgeGetLyricsVisible)

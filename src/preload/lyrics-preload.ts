@@ -11,6 +11,7 @@ import type {
   LyricsSnapshot,
   LyricsState,
   PlaybackState,
+  TaskbarTheme,
 } from '../shared/types';
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -38,6 +39,8 @@ const api: LyricsApi = {
     subscribe<PlaybackState>(IPC.EventPlaybackChanged, listener),
   onSettingsChanged: (listener) =>
     subscribe<LyricsSettings>(IPC.EventLyricsSettingsChanged, listener),
+  onTaskbarThemeChanged: (listener) =>
+    subscribe<TaskbarTheme | null>(IPC.EventTaskbarThemeChanged, listener),
   command: (command: LyricsCommand) =>
     invoke<void>(IPC.LyricsCommand, command),
   startDrag: () => ipcRenderer.send(IPC.LyricsDragStart),

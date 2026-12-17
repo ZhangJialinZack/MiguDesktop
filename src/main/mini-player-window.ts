@@ -14,7 +14,10 @@ export interface MiniPlayerWindowOptions {
   getPosition: () => ScreenPoint | null;
   savePosition: (position: ScreenPoint) => void;
   isQuitting: () => boolean;
+  idleDestroyDelayMs?: number;
 }
+
+export const IDLE_DESTROY_DELAY_MS = 30_000;
 
 export class MiniPlayerController {
   private win: BrowserWindow | null = null;
@@ -22,8 +25,15 @@ export class MiniPlayerController {
   private pendingShow = false;
   private moveTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPlayback: PlaybackState = createIdlePlaybackState();
+  private idleDestroyTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly idleDestroyDelayMs: number;
 
-  constructor(private readonly options: MiniPlayerWindowOptions) {}
+  constructor(private readonly options: MiniPlayerWindowOptions) {
+    this.idleDestroyDelayMs = Math.max(
+      0,
+      options.idleDestroyDelayMs ?? IDLE_DESTROY_DELAY_MS,
+    );
+  }
 
   private ensureWindow(): BrowserWindow {
     if (this.win && !this.win.isDestroyed()) return this.win;
@@ -53,7 +63,6 @@ export class MiniPlayerController {
         sandbox: true,
         webviewTag: false,
         spellcheck: false,
-        backgroundThrottling: false,
       },
     });
 
@@ -93,6 +102,7 @@ export class MiniPlayerController {
       this.hide();
     });
     win.on('closed', () => {
+      this.clearIdleDestroyTimer();
       if (this.moveTimer !== null) {
         clearTimeout(this.moveTimer);
         this.moveTimer = null;
@@ -117,6 +127,7 @@ export class MiniPlayerController {
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
+    this.sendPlayback(this.lastPlayback);
   }
 
   private applyPosition(win: BrowserWindow): void {
@@ -152,6 +163,7 @@ export class MiniPlayerController {
   }
 
   show(): void {
+    this.clearIdleDestroyTimer();
     const win = this.ensureWindow();
     this.pendingShow = true;
     this.applyPosition(win);
@@ -162,9 +174,11 @@ export class MiniPlayerController {
     this.pendingShow = false;
     this.flushPendingPosition();
     if (this.win && !this.win.isDestroyed()) this.win.hide();
+    this.scheduleIdleDestroy();
   }
 
   focusOrShow(): void {
+    this.clearIdleDestroyTimer();
     const win = this.ensureWindow();
     if (this.loaded && win.isVisible()) {
       win.focus();
@@ -200,7 +214,7 @@ export class MiniPlayerController {
 
   sendPlayback(state: PlaybackState): void {
     this.lastPlayback = state;
-    if (!this.win || this.win.isDestroyed()) return;
+    if (!this.win || this.win.isDestroyed() || !this.win.isVisible()) return;
     try {
       this.win.webContents.send(IPC.EventPlaybackChanged, state);
     } catch {
@@ -210,5 +224,28 @@ export class MiniPlayerController {
 
   getLastPlayback(): PlaybackState {
     return this.lastPlayback;
+  }
+
+  private clearIdleDestroyTimer(): void {
+    if (this.idleDestroyTimer !== null) {
+      clearTimeout(this.idleDestroyTimer);
+      this.idleDestroyTimer = null;
+    }
+  }
+
+  private scheduleIdleDestroy(): void {
+    this.clearIdleDestroyTimer();
+    const win = this.win;
+    if (!win || win.isDestroyed()) return;
+    this.idleDestroyTimer = setTimeout(() => {
+      this.idleDestroyTimer = null;
+      const current = this.win;
+      if (!current || current.isDestroyed() || current.isVisible()) return;
+      try {
+        current.destroy();
+      } catch {
+        // Ignore destruction races; the next show() recreates the window.
+      }
+    }, this.idleDestroyDelayMs);
   }
 }

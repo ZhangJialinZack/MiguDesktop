@@ -1,18 +1,30 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  HWND_NOTOPMOST,
+  EVENT_OBJECT_HIDE,
+  EVENT_OBJECT_SHOW,
+  GWL_EXSTYLE,
+  GWLP_HWNDPARENT,
   HWND_TOPMOST,
+  SW_SHOWNA,
+  SWP_FRAMECHANGED,
   SWP_NOACTIVATE,
   SWP_NOMOVE,
   SWP_NOSIZE,
   Win32TaskbarIntegration,
+  WS_EX_APPWINDOW,
+  WS_EX_NOACTIVATE,
+  WS_EX_TOOLWINDOW,
+  WS_EX_TOPMOST,
   createKoffiWin32Native,
   isFullscreenForegroundWindow,
+  isShellCaptureRecoveryClass,
+  isShellNonFullscreenClass,
   windowHandleFromBuffer,
   type NativeWinEventHook,
   type PhysicalRect,
   type Win32TaskbarNative,
 } from '../src/main/win32-taskbar';
+import type { TaskbarTheme } from '../src/shared/types';
 
 const monitorRect: PhysicalRect = {
   x: 0,
@@ -26,11 +38,36 @@ class FakeWin32Native implements Win32TaskbarNative {
   trayHwnd: bigint | null = 0x20n;
   /** Windows ordered from top-most to bottom-most above `hwnd`. */
   windowsAboveHwnd: bigint[] = [];
+  windowAboveHandler: ((hwnd: bigint) => bigint | null) | null = null;
   foreground: bigint | null = null;
   foregroundClass = '';
   foregroundRect: PhysicalRect | null = null;
   foregroundVisible = true;
   foregroundMonitorRect: PhysicalRect | null = monitorRect;
+  ownMonitorRect: PhysicalRect | null = null;
+  classNames = new Map<bigint, string>();
+  trayVisible = new Map<bigint, boolean>();
+  owner: bigint | null = null;
+  trayNotifyHwnd: bigint | null = 0x25n;
+  trayNotifyRect: PhysicalRect | null = {
+    x: 1800,
+    y: 1032,
+    width: 120,
+    height: 48,
+  };
+  theme: TaskbarTheme | null = null;
+  renderWidgetResult = false;
+  renderWidgetCalls: bigint[] = [];
+  findShellTrayCalls = 0;
+  findTrayNotifyCalls = 0;
+  getWindowAboveCalls = 0;
+  getWindowOwnerCalls = 0;
+  getWindowRectCalls = 0;
+  getClassNameCalls = 0;
+  getMonitorRectCalls = 0;
+  themeReads = 0;
+  ownerSetCalls: Array<{ hwnd: bigint; owner: bigint | null }> = [];
+  stylesCalls: bigint[] = [];
   positions: Array<{
     hwnd: bigint;
     after: bigint | null;
@@ -41,14 +78,33 @@ class FakeWin32Native implements Win32TaskbarNative {
     flags: number;
   }> = [];
   hookCallback: ((event: number, hwnd: bigint | null) => void) | null = null;
+  objectShowCallback:
+    | ((event: number, hwnd: bigint | null) => void)
+    | null = null;
   hookDisposed = 0;
   hookCreated = 0;
+  objectHookCreated = 0;
+  objectHookDisposed = 0;
+
+  constructor() {
+    this.classNames.set(0x20n, 'Shell_TrayWnd');
+    this.classNames.set(0x25n, 'TrayNotifyWnd');
+  }
 
   findShellTrayWindow(): bigint | null {
+    this.findShellTrayCalls += 1;
     return this.trayHwnd;
   }
 
+  findTrayNotifyWindow(taskbarHwnd: bigint): bigint | null {
+    this.findTrayNotifyCalls += 1;
+    if (taskbarHwnd !== this.trayHwnd) return null;
+    return this.trayNotifyHwnd;
+  }
+
   getWindowAbove(hwnd: bigint): bigint | null {
+    this.getWindowAboveCalls += 1;
+    if (this.windowAboveHandler) return this.windowAboveHandler(hwnd);
     if (hwnd === this.hwnd) {
       return this.windowsAboveHwnd.at(-1) ?? null;
     }
@@ -57,14 +113,40 @@ class FakeWin32Native implements Win32TaskbarNative {
     return null;
   }
 
+  getWindowOwner(hwnd: bigint): bigint | null {
+    this.getWindowOwnerCalls += 1;
+    if (hwnd !== this.hwnd) return null;
+    return this.owner;
+  }
+
+  setWindowOwner(hwnd: bigint, ownerHwnd: bigint | null): boolean {
+    this.ownerSetCalls.push({ hwnd, owner: ownerHwnd });
+    if (hwnd === this.hwnd) this.owner = ownerHwnd;
+    return true;
+  }
+
+  applyTaskbarWidgetStyles(hwnd: bigint): boolean {
+    this.stylesCalls.push(hwnd);
+    return true;
+  }
+
   getWindowRect(hwnd: bigint): PhysicalRect | null {
+    this.getWindowRectCalls += 1;
     if (hwnd === this.foreground) return this.foregroundRect;
+    if (hwnd === this.trayNotifyHwnd) return this.trayNotifyRect;
     return null;
   }
 
   isWindowVisible(hwnd: bigint): boolean {
     if (hwnd === this.foreground) return this.foregroundVisible;
+    const explicit = this.trayVisible.get(hwnd);
+    if (explicit !== undefined) return explicit;
     return true;
+  }
+
+  ensureRenderWidgetVisible(hwnd: bigint): boolean {
+    this.renderWidgetCalls.push(hwnd);
+    return this.renderWidgetResult;
   }
 
   setWindowPos(
@@ -93,8 +175,25 @@ class FakeWin32Native implements Win32TaskbarNative {
     };
   }
 
+  createObjectShowHook(
+    callback: (event: number, hwnd: bigint | null) => void,
+  ): NativeWinEventHook | null {
+    this.objectHookCreated += 1;
+    this.objectShowCallback = callback;
+    return {
+      dispose: () => {
+        this.objectHookDisposed += 1;
+        this.objectShowCallback = null;
+      },
+    };
+  }
+
   emitEvent(event: number, hwnd: bigint | null = null): void {
     this.hookCallback?.(event, hwnd);
+  }
+
+  emitObjectShowEvent(event: number, hwnd: bigint | null = null): void {
+    this.objectShowCallback?.(event, hwnd);
   }
 
   getForegroundWindow(): bigint | null {
@@ -102,11 +201,24 @@ class FakeWin32Native implements Win32TaskbarNative {
   }
 
   getClassName(hwnd: bigint): string {
+    this.getClassNameCalls += 1;
+    if (this.classNames.has(hwnd)) return this.classNames.get(hwnd) ?? '';
     return hwnd === this.foreground ? this.foregroundClass : '';
   }
 
   getMonitorRect(hwnd: bigint): PhysicalRect | null {
+    this.getMonitorRectCalls += 1;
+    if (hwnd === this.ownHwnd()) return this.ownMonitorRect;
     return hwnd === this.foreground ? this.foregroundMonitorRect : null;
+  }
+
+  getTaskbarTheme(): TaskbarTheme | null {
+    this.themeReads += 1;
+    return this.theme;
+  }
+
+  ownHwnd(): bigint {
+    return this.hwnd;
   }
 }
 
@@ -141,6 +253,9 @@ describe('Win32 taskbar pure helpers', () => {
       'Shell_TrayWnd',
       'Shell_SecondaryTrayWnd',
       'Windows.UI.Core.CoreWindow',
+      'XamlExplorerHostIslandWindow',
+      'TopLevelWindowForOverflowXamlIsland',
+      'NotifyIconOverflowWindow',
     ]) {
       expect(
         isFullscreenForegroundWindow({
@@ -184,80 +299,457 @@ describe('Win32 taskbar pure helpers', () => {
       }),
     ).toBe(false);
   });
+
+  it('only yields for fullscreen windows on the same monitor as the lyrics window', () => {
+    const secondaryMonitor: PhysicalRect = {
+      x: 1920,
+      y: 0,
+      width: 1920,
+      height: 1080,
+    };
+    expect(
+      isFullscreenForegroundWindow({
+        hwnd: 0x55n,
+        ownHwnd: 0x10n,
+        className: 'Chrome_WidgetWin_1',
+        visible: true,
+        windowRect: { ...secondaryMonitor },
+        monitorRect: secondaryMonitor,
+        ownMonitorRect: monitorRect,
+      }),
+    ).toBe(false);
+    expect(
+      isFullscreenForegroundWindow({
+        hwnd: 0x55n,
+        ownHwnd: 0x10n,
+        className: 'Chrome_WidgetWin_1',
+        visible: true,
+        windowRect: { ...monitorRect },
+        monitorRect: monitorRect,
+        ownMonitorRect: { ...monitorRect },
+      }),
+    ).toBe(true);
+    expect(
+      isFullscreenForegroundWindow({
+        hwnd: 0x55n,
+        ownHwnd: 0x10n,
+        className: 'Chrome_WidgetWin_1',
+        visible: true,
+        windowRect: { ...monitorRect },
+        monitorRect: monitorRect,
+        ownMonitorRect: null,
+      }),
+    ).toBe(true);
+  });
+
+  it('exposes clear shell class sets for capture gating and fullscreen filtering', () => {
+    expect(isShellCaptureRecoveryClass('Shell_TrayWnd')).toBe(true);
+    expect(isShellCaptureRecoveryClass('XamlExplorerHostIslandWindow')).toBe(true);
+    expect(isShellCaptureRecoveryClass('NotifyIconOverflowWindow')).toBe(true);
+    expect(isShellCaptureRecoveryClass('Chrome_WidgetWin_1')).toBe(false);
+    expect(isShellNonFullscreenClass('TopLevelWindowForOverflowXamlIsland')).toBe(
+      true,
+    );
+    expect(isShellNonFullscreenClass('Notepad')).toBe(false);
+  });
 });
 
-describe('Win32TaskbarIntegration (Route A)', () => {
-  it('bounces NOTOPMOST -> TOPMOST on foreground change, ignores own-hwnd events, and skips idle ticks when above Shell_TrayWnd', () => {
+describe('Win32TaskbarIntegration (owner + precise Z-order)', () => {
+  it('binds owner and applies widget styles on start without SetWindowPos when already above', () => {
     const native = new FakeWin32Native();
-    let dragging = false;
-    const onFullscreenChanged = vi.fn();
     const integration = new Win32TaskbarIntegration({
       native,
       getHwnd: () => 0x10n,
       isEnabled: () => true,
-      isDragging: () => dragging,
-      onFullscreenChanged,
       keepaliveIntervalMs: 60_000,
     });
 
     expect(integration.start()).toBe(true);
     expect(native.hookCreated).toBe(1);
-    // Initial forced bounce on start (NOTOPMOST -> TOPMOST).
-    expect(native.positions).toHaveLength(2);
-    expect(native.positions[0]?.after).toBe(HWND_NOTOPMOST);
-    expect(native.positions[1]).toMatchObject({
+    expect(native.objectHookCreated).toBe(1);
+    expect(native.owner).toBe(0x20n);
+    expect(native.ownerSetCalls).toEqual([{ hwnd: 0x10n, owner: 0x20n }]);
+    expect(native.stylesCalls).toEqual([0x10n]);
+    expect(native.positions).toHaveLength(0);
+
+    expect(integration.ensureAttached()).toBe(true);
+    expect(native.ownerSetCalls).toHaveLength(1);
+    expect(native.stylesCalls).toHaveLength(1);
+    expect(native.positions).toHaveLength(0);
+    integration.dispose();
+  });
+
+  it('self-heals owner after an Explorer restart clears ownership', () => {
+    const native = new FakeWin32Native();
+    const integration = new Win32TaskbarIntegration({
+      native,
+      getHwnd: () => 0x10n,
+      isEnabled: () => true,
+      keepaliveIntervalMs: 60_000,
+    });
+    expect(integration.start()).toBe(true);
+    expect(native.owner).toBe(0x20n);
+
+    // Explorer restarts: old taskbar disappears, new Shell_TrayWnd appears,
+    // and Windows has cleared our owner handle.
+    const newTray = 0x30n;
+    native.trayVisible.set(0x20n, false);
+    native.trayVisible.set(newTray, true);
+    native.trayHwnd = newTray;
+    native.classNames.set(newTray, 'Shell_TrayWnd');
+    native.owner = null;
+    native.windowsAboveHwnd = [newTray];
+    const findBefore = native.findShellTrayCalls;
+
+    expect(integration.ensureAttached()).toBe(true);
+    expect(native.findShellTrayCalls).toBeGreaterThan(findBefore);
+    expect(native.owner).toBe(newTray);
+    expect(native.ownerSetCalls.at(-1)).toEqual({
+      hwnd: 0x10n,
+      owner: newTray,
+    });
+    expect(native.stylesCalls).toHaveLength(2);
+    expect(native.positions.at(-1)).toMatchObject({
       hwnd: 0x10n,
       after: HWND_TOPMOST,
-      flags: SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+      flags: SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
     });
+    integration.dispose();
+  });
 
-    // Already above Shell_TrayWnd -> non-forced keepalive is a no-op.
+  it('delegates render-widget repair and calls it from ensureAboveTaskbar', () => {
+    const native = new FakeWin32Native();
+    native.owner = 0x20n;
+    native.renderWidgetResult = true;
+    const integration = new Win32TaskbarIntegration({
+      native,
+      getHwnd: () => 0x10n,
+      isEnabled: () => true,
+      keepaliveIntervalMs: 60_000,
+    });
+    expect(integration.start()).toBe(true);
+    native.renderWidgetCalls.length = 0;
+
+    expect(integration.ensureRenderWidgetVisible()).toBe(true);
+    expect(native.renderWidgetCalls).toEqual([0x10n]);
+
+    native.renderWidgetCalls.length = 0;
+    expect(integration.ensureAboveTaskbar()).toBe(false);
+    expect(native.renderWidgetCalls).toEqual([0x10n]);
+    integration.dispose();
+  });
+
+  it('inserts precisely after the window above Shell_TrayWnd and skips steady-state SetWindowPos', () => {
+    const native = new FakeWin32Native();
+    native.owner = 0x20n;
+    const integration = new Win32TaskbarIntegration({
+      native,
+      getHwnd: () => 0x10n,
+      isEnabled: () => true,
+      keepaliveIntervalMs: 60_000,
+    });
+    expect(integration.start()).toBe(true);
+    expect(native.positions).toHaveLength(0);
+
+    // Already above the taskbar: scanning never encounters Shell_TrayWnd.
     native.windowsAboveHwnd = [];
-    expect(integration.isAboveShellTray(0x10n)).toBe(true);
-    expect(integration.reassertTopmostIfNeeded(false)).toBe(false);
-    expect(native.positions).toHaveLength(2);
+    expect(integration.ensureAboveTaskbar()).toBe(false);
+    expect(integration.ensureAboveTaskbar(true)).toBe(false);
+    expect(native.positions).toHaveLength(0);
 
-    // Events originating from the lyrics window itself (e.g. pointer capture)
-    // are ignored so clicks and drags are never disturbed.
-    native.emitEvent(0x0008, 0x10n);
-    expect(native.positions).toHaveLength(2);
+    // Taskbar above us with another window above the taskbar: insert directly
+    // after that window, never blindly bouncing to topmost.
+    native.windowsAboveHwnd = [0x40n, 0x20n];
+    expect(integration.ensureAboveTaskbar()).toBe(true);
+    expect(native.positions.at(-1)).toEqual({
+      hwnd: 0x10n,
+      after: 0x40n,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      flags: SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+    });
+    expect(native.positions).toHaveLength(1);
 
-    // Foreground change (including returning to app's own Main Window after
-    // closing Win11 Start Menu) triggers a NOTOPMOST -> TOPMOST bounce.
+    // Nothing above the taskbar: fall back to HWND_TOPMOST.
+    native.positions.length = 0;
     native.windowsAboveHwnd = [0x20n];
-    expect(integration.isAboveShellTray(0x10n)).toBe(false);
-    native.emitEvent(0x0003, 0x99n);
-    expect(native.positions).toHaveLength(4);
-    expect(native.positions[2]?.after).toBe(HWND_NOTOPMOST);
-    expect(native.positions[3]?.after).toBe(HWND_TOPMOST);
-    expect(native.positions[3]?.flags).toBe(
-      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-    );
+    expect(integration.ensureAboveTaskbar()).toBe(true);
+    expect(native.positions[0]?.after).toBe(HWND_TOPMOST);
 
-    // Never interfere while the user is actively dragging.
-    dragging = true;
-    expect(integration.reassertTopmostIfNeeded(true)).toBe(false);
-    expect(native.positions).toHaveLength(4);
-    dragging = false;
+    // If GetWindow(taskbar, GW_HWNDPREV) reports the lyrics window itself,
+    // take the predecessor above it and insert after that.
+    native.positions.length = 0;
+    const sequence: Array<bigint | null> = [0x20n, 0x10n, 0x40n];
+    native.windowAboveHandler = () => sequence.shift() ?? null;
+    expect(integration.ensureAboveTaskbar()).toBe(true);
+    expect(native.positions[0]?.after).toBe(0x40n);
+    expect(sequence).toHaveLength(0);
+    integration.dispose();
+  });
 
-    // Fullscreen non-shell foreground window yields and pauses reasserts.
+  it('clears the taskbar owner on stop and disposes both WinEvent hooks', () => {
+    const native = new FakeWin32Native();
+    const integration = new Win32TaskbarIntegration({
+      native,
+      getHwnd: () => 0x10n,
+      isEnabled: () => true,
+      keepaliveIntervalMs: 60_000,
+    });
+    expect(integration.start()).toBe(true);
+    expect(native.owner).toBe(0x20n);
+
+    integration.stop();
+    expect(native.owner).toBeNull();
+    expect(native.ownerSetCalls.at(-1)).toEqual({
+      hwnd: 0x10n,
+      owner: null,
+    });
+    expect(native.hookDisposed).toBe(1);
+    expect(native.objectHookDisposed).toBe(1);
+
+    // Never clear an unrelated owner (e.g. a non-taskbar owner).
+    const native2 = new FakeWin32Native();
+    native2.owner = 0x99n;
+    native2.classNames.set(0x99n, 'Chrome_WidgetWin_1');
+    const integration2 = new Win32TaskbarIntegration({
+      native: native2,
+      getHwnd: () => 0x10n,
+      isEnabled: () => true,
+      keepaliveIntervalMs: 60_000,
+    });
+    integration2.start();
+    expect(native2.owner).toBe(0x20n);
+    native2.owner = 0x99n;
+    native2.ownerSetCalls.length = 0;
+    integration2.stop();
+    expect(native2.owner).toBe(0x99n);
+    expect(
+      native2.ownerSetCalls.some((call) => call.owner === null),
+    ).toBe(false);
+  });
+
+  it('exposes TrayNotifyWnd rect and pushes taskbar theme changes once per change', () => {
+    vi.useFakeTimers();
+    try {
+      const native = new FakeWin32Native();
+      native.theme = 'light';
+      const onTaskbarThemeChanged = vi.fn();
+      const integration = new Win32TaskbarIntegration({
+        native,
+        getHwnd: () => 0x10n,
+        isEnabled: () => true,
+        onTaskbarThemeChanged,
+        keepaliveIntervalMs: 500,
+      });
+      expect(integration.start()).toBe(true);
+      expect(integration.getTrayNotifyRect()).toEqual(native.trayNotifyRect);
+      expect(native.findTrayNotifyCalls).toBe(1);
+      expect(onTaskbarThemeChanged).toHaveBeenCalledTimes(1);
+      expect(onTaskbarThemeChanged).toHaveBeenLastCalledWith('light');
+
+      vi.advanceTimersByTime(1000);
+      expect(onTaskbarThemeChanged).toHaveBeenCalledTimes(1);
+
+      native.theme = 'dark';
+      vi.advanceTimersByTime(500);
+      expect(onTaskbarThemeChanged).toHaveBeenCalledTimes(2);
+      expect(onTaskbarThemeChanged).toHaveBeenLastCalledWith('dark');
+
+      native.trayNotifyHwnd = null;
+      expect(integration.getTrayNotifyRect()).toBeNull();
+      integration.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers via foreground/capture/preview events only when actually buried', () => {
+    vi.useFakeTimers();
+    try {
+      const native = new FakeWin32Native();
+      native.owner = 0x20n;
+      native.classNames.set(0x60n, 'Chrome_WidgetWin_1');
+      native.classNames.set(0x44n, 'TaskListThumbnailWnd');
+      const integration = new Win32TaskbarIntegration({
+        native,
+        getHwnd: () => 0x10n,
+        isEnabled: () => true,
+        keepaliveIntervalMs: 60_000,
+      });
+      expect(integration.start()).toBe(true);
+      expect(native.positions).toHaveLength(0);
+
+      // Ordinary app foreground while already above: no SetWindowPos.
+      native.foreground = 0x60n;
+      native.foregroundClass = 'Chrome_WidgetWin_1';
+      native.foregroundRect = { x: 100, y: 100, width: 900, height: 600 };
+      native.emitEvent(0x0003, 0x60n);
+      expect(native.positions).toHaveLength(0);
+
+      // Buried behind Shell_TrayWnd: foreground change inserts once at the
+      // precise slot; burst callbacks are no-ops once above again.
+      native.windowsAboveHwnd = [0x20n];
+      native.emitEvent(0x0003, 0x60n);
+      expect(native.positions).toHaveLength(1);
+      expect(native.positions[0]?.after).toBe(HWND_TOPMOST);
+      native.windowsAboveHwnd = [];
+      vi.advanceTimersByTime(400);
+      expect(native.positions).toHaveLength(1);
+
+      // Events from the lyrics window itself are ignored.
+      native.emitEvent(0x0008, 0x10n);
+      expect(native.positions).toHaveLength(1);
+
+      // Ordinary capture while above the taskbar is ignored.
+      native.emitEvent(0x0008, 0x60n);
+      expect(native.positions).toHaveLength(1);
+
+      // Shell/Start Menu capture still invokes the lightweight ensure path,
+      // which remains a no-op while the order is already correct.
+      native.emitEvent(0x0008, 0x20n);
+      vi.advanceTimersByTime(400);
+      expect(native.positions).toHaveLength(1);
+
+      // TaskListThumbnailWnd preview show recovers when buried.
+      native.windowsAboveHwnd = [0x20n];
+      native.emitObjectShowEvent(EVENT_OBJECT_SHOW, 0x44n);
+      expect(native.positions).toHaveLength(2);
+      expect(native.positions[1]?.after).toBe(HWND_TOPMOST);
+
+      // Non-preview object show/hide events are filtered out by class name.
+      native.windowsAboveHwnd = [0x20n];
+      native.emitObjectShowEvent(EVENT_OBJECT_SHOW, 0x60n);
+      expect(native.positions).toHaveLength(2);
+      integration.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('yields for same-monitor fullscreen and restores with owner + above check', () => {
+    const native = new FakeWin32Native();
+    native.owner = 0x20n;
+    native.ownMonitorRect = { ...monitorRect };
+    const onFullscreenChanged = vi.fn();
+    const integration = new Win32TaskbarIntegration({
+      native,
+      getHwnd: () => 0x10n,
+      isEnabled: () => true,
+      onFullscreenChanged,
+      keepaliveIntervalMs: 60_000,
+    });
+    expect(integration.start()).toBe(true);
+    expect(native.positions).toHaveLength(0);
+
     native.foreground = 0x99n;
     native.foregroundClass = 'Chrome_WidgetWin_1';
     native.foregroundRect = { ...monitorRect };
+    native.foregroundMonitorRect = { ...monitorRect };
     expect(integration.refreshFullscreenState()).toBe(true);
+    expect(integration.isFullscreenYielded()).toBe(true);
     expect(onFullscreenChanged).toHaveBeenLastCalledWith(true);
-    expect(integration.reassertTopmostIfNeeded(true)).toBe(false);
-    expect(native.positions).toHaveLength(4);
+    expect(integration.ensureAboveTaskbar(true)).toBe(false);
+    expect(native.positions).toHaveLength(0);
 
-    // Exiting fullscreen restores and bounces back above taskbar.
+    // Exit fullscreen to a shell foreground while the taskbar is above us.
+    native.windowsAboveHwnd = [0x20n];
     native.foregroundClass = 'Shell_TrayWnd';
     expect(integration.refreshFullscreenState()).toBe(false);
+    expect(integration.isFullscreenYielded()).toBe(false);
     expect(onFullscreenChanged).toHaveBeenLastCalledWith(false);
-    expect(native.positions.length).toBeGreaterThan(4);
-
+    expect(native.positions).toHaveLength(1);
+    expect(native.positions[0]?.after).toBe(HWND_TOPMOST);
     integration.dispose();
-    expect(native.hookDisposed).toBe(1);
-    expect(integration.isActive()).toBe(false);
+  });
+
+  it('does not yield for a fullscreen foreground window on a secondary monitor', () => {
+    const secondaryMonitor: PhysicalRect = {
+      x: 1920,
+      y: 0,
+      width: 1920,
+      height: 1080,
+    };
+    const native = new FakeWin32Native();
+    native.owner = 0x20n;
+    native.ownMonitorRect = { ...monitorRect };
+    const onFullscreenChanged = vi.fn();
+    const integration = new Win32TaskbarIntegration({
+      native,
+      getHwnd: () => 0x10n,
+      isEnabled: () => true,
+      onFullscreenChanged,
+      keepaliveIntervalMs: 60_000,
+    });
+    expect(integration.start()).toBe(true);
+    expect(native.positions).toHaveLength(0);
+
+    native.foreground = 0x55n;
+    native.foregroundClass = 'Chrome_WidgetWin_1';
+    native.foregroundMonitorRect = secondaryMonitor;
+    native.foregroundRect = { ...secondaryMonitor };
+    expect(integration.refreshFullscreenState()).toBe(false);
+    expect(integration.isFullscreenYielded()).toBe(false);
+    expect(onFullscreenChanged).not.toHaveBeenCalled();
+
+    native.foregroundMonitorRect = { ...monitorRect };
+    native.foregroundRect = { ...monitorRect };
+    expect(integration.refreshFullscreenState()).toBe(true);
+    expect(integration.isFullscreenYielded()).toBe(true);
+    expect(onFullscreenChanged).toHaveBeenLastCalledWith(true);
+    integration.dispose();
+  });
+
+  it('skips geometry queries for shell foreground ticks while detecting app fullscreen', () => {
+    vi.useFakeTimers();
+    try {
+      const native = new FakeWin32Native();
+      native.owner = 0x20n;
+      const onFullscreenChanged = vi.fn();
+      const integration = new Win32TaskbarIntegration({
+        native,
+        getHwnd: () => 0x10n,
+        isEnabled: () => true,
+        onFullscreenChanged,
+        keepaliveIntervalMs: 500,
+      });
+      native.foreground = 0x55n;
+      native.foregroundClass = 'Shell_TrayWnd';
+      expect(integration.start()).toBe(true);
+      expect(native.positions).toHaveLength(0);
+      expect(native.getWindowRectCalls).toBe(0);
+      expect(native.getMonitorRectCalls).toBe(0);
+
+      const classCallsAfterStart = native.getClassNameCalls;
+      vi.advanceTimersByTime(1500);
+      expect(native.getWindowRectCalls).toBe(0);
+      expect(native.getMonitorRectCalls).toBe(0);
+      expect(native.positions).toHaveLength(0);
+      expect(native.getClassNameCalls).toBeGreaterThan(classCallsAfterStart);
+
+      native.foreground = 0x66n;
+      native.foregroundClass = 'Chrome_WidgetWin_1';
+      native.foregroundRect = { x: 100, y: 100, width: 900, height: 600 };
+      native.foregroundMonitorRect = { ...monitorRect };
+      vi.advanceTimersByTime(500);
+      const rectCalls = native.getWindowRectCalls;
+      expect(rectCalls).toBeGreaterThan(0);
+
+      native.foregroundRect = { ...monitorRect };
+      vi.advanceTimersByTime(500);
+      expect(native.getWindowRectCalls).toBeGreaterThan(rectCalls);
+      expect(integration.isFullscreenYielded()).toBe(true);
+      expect(onFullscreenChanged).toHaveBeenLastCalledWith(true);
+
+      native.foregroundRect = { x: 100, y: 100, width: 900, height: 600 };
+      vi.advanceTimersByTime(500);
+      expect(integration.isFullscreenYielded()).toBe(false);
+      expect(onFullscreenChanged).toHaveBeenLastCalledWith(false);
+      integration.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('returns false safely when koffi/native backend is unavailable', () => {
@@ -269,80 +761,96 @@ describe('Win32TaskbarIntegration (Route A)', () => {
     });
     expect(integration.hasNativeBackend()).toBe(false);
     expect(integration.start()).toBe(false);
+    expect(integration.ensureAboveTaskbar()).toBe(false);
     expect(integration.reassertTopmostIfNeeded(true)).toBe(false);
     expect(integration.isAboveShellTray(0x10n)).toBeNull();
+    expect(integration.getTrayNotifyRect()).toBeNull();
+    expect(integration.getTaskbarTheme()).toBeNull();
+    expect(integration.ensureRenderWidgetVisible()).toBe(false);
     expect(() => integration.dispose()).not.toThrow();
   });
 });
 
-describe('createKoffiWin32Native WinEvent hook cleanup', () => {
-  function createFakeKoffi(unhookResult: boolean): {
-    module: unknown;
-    unregister: ReturnType<typeof vi.fn>;
-    unhookCalls: () => number;
-  } {
-    let unhookCalls = 0;
-    const unregister = vi.fn();
-    const user32 = {
-      func(definition: string): (...args: unknown[]) => unknown {
-        if (definition.includes('UnhookWinEvent')) {
-          return () => {
-            unhookCalls += 1;
-            return unhookResult;
-          };
-        }
-        if (definition.includes('SetWinEventHook')) {
-          return () => 0x1234n;
-        }
-        return () => null;
-      },
-    };
-    return {
-      module: {
-        load: vi.fn(() => user32),
-        struct: vi.fn(() => ({})),
-        proto: vi.fn(() => ({})),
-        pointer: vi.fn(() => ({})),
-        register: vi.fn(() => 0x5678n),
-        unregister,
+interface FakeKoffiOptions {
+  user32?: Record<string, (...args: unknown[]) => unknown>;
+  kernel32?: Record<string, (...args: unknown[]) => unknown>;
+  advapi32?: Record<string, (...args: unknown[]) => unknown>;
+  register?: (callback: (...args: unknown[]) => void) => void;
+}
+
+function createFakeKoffiForNative(options: FakeKoffiOptions = {}): {
+  module: unknown;
+  unregister: ReturnType<typeof vi.fn>;
+} {
+  const unregister = vi.fn();
+  const buildLib = (
+    overrides: Record<string, (...args: unknown[]) => unknown>,
+  ) => ({
+    func(definition: string): (...args: unknown[]) => unknown {
+      for (const [fragment, handler] of Object.entries(overrides)) {
+        if (definition.includes(fragment)) return handler;
+      }
+      if (definition.includes('SetWinEventHook')) return () => 0x1234n;
+      if (definition.includes('UnhookWinEvent')) return () => true;
+      return () => null;
+    },
+  });
+  return {
+    module: {
+      load: (path: string) =>
+        path.includes('advapi32')
+          ? buildLib(options.advapi32 ?? {})
+          : path.includes('kernel32')
+            ? buildLib(options.kernel32 ?? {})
+            : buildLib(options.user32 ?? {}),
+      struct: () => ({}),
+      proto: () => ({}),
+      pointer: () => ({}),
+      register: (callback: (...args: unknown[]) => void) => {
+        options.register?.(callback);
+        return 0x5678n;
       },
       unregister,
-      unhookCalls: () => unhookCalls,
-    };
-  }
+    },
+    unregister,
+  };
+}
 
-  it('keeps the callback registered and warns when UnhookWinEvent fails', () => {
+describe('createKoffiWin32Native Win32 bindings', () => {
+  it('unregisters the callback only after a successful UnhookWinEvent', () => {
     if (process.platform !== 'win32') return;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const fake = createFakeKoffi(false);
     try {
+      const fake = createFakeKoffiForNative({
+        user32: { UnhookWinEvent: () => true },
+      });
       const native = createKoffiWin32Native(fake.module);
       expect(native).not.toBeNull();
       const hook = native!.createWinEventHook(() => undefined);
       expect(hook).not.toBeNull();
       hook!.dispose();
-      expect(fake.unhookCalls()).toBe(1);
-      expect(fake.unregister).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('keeping WinEvent callback registered'),
-      );
+      expect(fake.unregister).toHaveBeenCalledWith(0x5678n);
     } finally {
       warn.mockRestore();
     }
   });
 
-  it('unregisters the callback only after a successful UnhookWinEvent', () => {
+  it('keeps the callback registered and warns when UnhookWinEvent fails', () => {
     if (process.platform !== 'win32') return;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const fake = createFakeKoffi(true);
     try {
+      const fake = createFakeKoffiForNative({
+        user32: { UnhookWinEvent: () => false },
+      });
       const native = createKoffiWin32Native(fake.module);
       expect(native).not.toBeNull();
       const hook = native!.createWinEventHook(() => undefined);
       expect(hook).not.toBeNull();
       hook!.dispose();
-      expect(fake.unhookCalls()).toBe(1);
-      expect(fake.unregister).toHaveBeenCalledWith(0x5678n);
+      expect(fake.unregister).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('keeping WinEvent callback registered'),
+      );
     } finally {
       warn.mockRestore();
     }
@@ -362,6 +870,282 @@ describe('createKoffiWin32Native WinEvent hook cleanup', () => {
         expect.stringContaining('Failed to initialize koffi Win32 taskbar backend'),
         'koffi native addon missing',
       );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('reuses a single 256-byte buffer for GetClassNameA calls', () => {
+    if (process.platform !== 'win32') return;
+    const buffers: Buffer[] = [];
+    const fake = createFakeKoffiForNative({
+      user32: {
+        GetClassNameA: (hwnd: unknown, buffer: unknown, maxLength: unknown) => {
+          const target = buffer as Buffer;
+          buffers.push(target);
+          const name =
+            hwnd === 1n ? 'Shell_TrayWnd' : 'Chrome_WidgetWin_1';
+          const encoded = Buffer.from(name, 'ascii');
+          const limit = Number(maxLength);
+          const length = Math.min(encoded.length, limit - 1);
+          encoded.copy(target, 0, 0, length);
+          return length;
+        },
+      },
+    });
+    const native = createKoffiWin32Native(fake.module);
+    expect(native).not.toBeNull();
+    expect(native!.getClassName(1n)).toBe('Shell_TrayWnd');
+    expect(native!.getClassName(2n)).toBe('Chrome_WidgetWin_1');
+    expect(buffers).toHaveLength(2);
+    expect(buffers[0]).toBe(buffers[1]);
+    expect(buffers[0]?.length).toBe(256);
+  });
+
+  it('binds/unbinds owner, finds TrayNotifyWnd and applies widget style bitmask', () => {
+    if (process.platform !== 'win32') return;
+    const longCalls: Array<{
+      hwnd: unknown;
+      index: unknown;
+      value: unknown;
+    }> = [];
+    const posCalls: unknown[][] = [];
+    const fake = createFakeKoffiForNative({
+      kernel32: {
+        SetLastError: () => undefined,
+        GetLastError: () => 0,
+      },
+      user32: {
+        GetWindowLongPtrW: (_hwnd: unknown, index: unknown) => {
+          expect(index).toBe(GWL_EXSTYLE);
+          return WS_EX_APPWINDOW | 0x00080000n;
+        },
+        SetWindowLongPtrW: (hwnd: unknown, index: unknown, value: unknown) => {
+          longCalls.push({ hwnd, index, value });
+          return 0n;
+        },
+        SetWindowPos: (...args: unknown[]) => {
+          posCalls.push(args);
+          return true;
+        },
+        GetWindow: (_hwnd: unknown, cmd: unknown) =>
+          cmd === 4 ? 0x123n : null,
+        FindWindowExW: (
+          parent: unknown,
+          childAfter: unknown,
+          cls: unknown,
+          title: unknown,
+        ) => {
+          expect(parent).toBe(0x20n);
+          expect(childAfter).toBeNull();
+          expect(cls).toBe('TrayNotifyWnd');
+          expect(title).toBeNull();
+          return 0x777n;
+        },
+      },
+    });
+    const native = createKoffiWin32Native(fake.module);
+    expect(native).not.toBeNull();
+
+    expect(native!.findTrayNotifyWindow(0x20n)).toBe(0x777n);
+    expect(native!.getWindowOwner(0x10n)).toBe(0x123n);
+
+    expect(native!.setWindowOwner(0x10n, 0x20n)).toBe(true);
+    expect(native!.setWindowOwner(0x10n, null)).toBe(true);
+    expect(longCalls.slice(0, 2)).toEqual([
+      { hwnd: 0x10n, index: GWLP_HWNDPARENT, value: 0x20n },
+      { hwnd: 0x10n, index: GWLP_HWNDPARENT, value: 0n },
+    ]);
+
+    expect(native!.applyTaskbarWidgetStyles(0x10n)).toBe(true);
+    expect(longCalls[2]).toEqual({
+      hwnd: 0x10n,
+      index: GWL_EXSTYLE,
+      value:
+        WS_EX_TOOLWINDOW |
+        WS_EX_TOPMOST |
+        WS_EX_NOACTIVATE |
+        0x00080000n,
+    });
+    expect(BigInt(longCalls[2]!.value as bigint) & WS_EX_APPWINDOW).toBe(0n);
+    expect(posCalls).toHaveLength(1);
+    expect(posCalls[0]).toEqual([
+      0x10n,
+      HWND_TOPMOST,
+      0,
+      0,
+      0,
+      0,
+      SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    ]);
+    expect(
+      SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    ).toBe(0x33);
+  });
+
+  it('reads taskbar theme from Personalize registry with ColorPrevalence priority', () => {
+    if (process.platform !== 'win32') return;
+    let colorStatus = 0;
+    let colorValue = 0;
+    let lightStatus = 0;
+    let lightValue = 1;
+    const reads: string[] = [];
+    const fake = createFakeKoffiForNative({
+      advapi32: {
+        RegGetValueW: (
+          _hkey: unknown,
+          subKey: unknown,
+          valueName: unknown,
+          _flags: unknown,
+          _typeOut: unknown,
+          dataOut: unknown,
+          sizeOut: unknown,
+        ) => {
+          expect(subKey).toContain('Themes\\Personalize');
+          const name = String(valueName);
+          reads.push(name);
+          const data = dataOut as number[];
+          const size = sizeOut as number[];
+          if (name === 'ColorPrevalence') {
+            if (colorStatus !== 0) return colorStatus;
+            data[0] = colorValue;
+            size[0] = 4;
+            return 0;
+          }
+          if (name === 'SystemUsesLightTheme') {
+            if (lightStatus !== 0) return lightStatus;
+            data[0] = lightValue;
+            size[0] = 4;
+            return 0;
+          }
+          return 2;
+        },
+      },
+    });
+    const native = createKoffiWin32Native(fake.module);
+    expect(native).not.toBeNull();
+
+    colorValue = 1;
+    lightValue = 1;
+    expect(native!.getTaskbarTheme()).toBe('dark');
+    expect(reads).toEqual(['ColorPrevalence']);
+
+    reads.length = 0;
+    colorValue = 0;
+    lightValue = 0;
+    expect(native!.getTaskbarTheme()).toBe('dark');
+    expect(reads).toEqual(['ColorPrevalence', 'SystemUsesLightTheme']);
+
+    reads.length = 0;
+    colorValue = 0;
+    lightValue = 1;
+    expect(native!.getTaskbarTheme()).toBe('light');
+
+    colorStatus = 2;
+    lightStatus = 2;
+    expect(native!.getTaskbarTheme()).toBeNull();
+  });
+
+  it('filters object show/hide hook callbacks to OBJID_WINDOW children', () => {
+    if (process.platform !== 'win32') return;
+    let registered: ((...args: unknown[]) => void) | null = null;
+    const hookCalls: unknown[][] = [];
+    const fake = createFakeKoffiForNative({
+      register: (callback) => {
+        registered = callback;
+      },
+      user32: {
+        SetWinEventHook: (...args: unknown[]) => {
+          hookCalls.push(args);
+          return 0x1234n;
+        },
+      },
+    });
+    const native = createKoffiWin32Native(fake.module);
+    expect(native).not.toBeNull();
+    const listener = vi.fn();
+    expect(native!.createObjectShowHook(listener)).not.toBeNull();
+    expect(hookCalls[0]?.slice(0, 2)).toEqual([
+      EVENT_OBJECT_SHOW,
+      EVENT_OBJECT_HIDE,
+    ]);
+    expect(registered).not.toBeNull();
+    registered!(0x999n, EVENT_OBJECT_SHOW, 0x88n, 1, 0, 0, 0);
+    registered!(0x999n, EVENT_OBJECT_SHOW, 0x88n, 0, 1, 0, 0);
+    expect(listener).not.toHaveBeenCalled();
+    registered!(0x999n, EVENT_OBJECT_SHOW, 0x88n, 0, 0, 0, 0);
+    expect(listener).toHaveBeenCalledWith(EVENT_OBJECT_SHOW, 0x88n);
+  });
+
+  it('restores only a hidden Chrome_RenderWidgetHostHWND child via ShowWindow(SW_SHOWNA)', () => {
+    if (process.platform !== 'win32') return;
+    const childHwnd = 0xabcn;
+    let child: bigint | null = childHwnd;
+    let childVisible = false;
+    const findCalls: Array<{
+      parent: unknown;
+      after: unknown;
+      cls: unknown;
+      title: unknown;
+    }> = [];
+    const showCalls: Array<{ hwnd: unknown; cmd: unknown }> = [];
+    const fake = createFakeKoffiForNative({
+      user32: {
+        FindWindowExW: (
+          parent: unknown,
+          after: unknown,
+          cls: unknown,
+          title: unknown,
+        ) => {
+          findCalls.push({ parent, after, cls, title });
+          return child;
+        },
+        IsWindowVisible: (hwnd: unknown) =>
+          hwnd === childHwnd ? childVisible : true,
+        ShowWindow: (hwnd: unknown, cmd: unknown) => {
+          showCalls.push({ hwnd, cmd });
+          childVisible = true;
+          // ShowWindow returns the previous visibility (false = was hidden).
+          return false;
+        },
+      },
+    });
+    const native = createKoffiWin32Native(fake.module);
+    expect(native).not.toBeNull();
+
+    expect(native!.ensureRenderWidgetVisible(0x10n)).toBe(true);
+    expect(findCalls[0]).toEqual({
+      parent: 0x10n,
+      after: null,
+      cls: 'Chrome_RenderWidgetHostHWND',
+      title: null,
+    });
+    expect(showCalls).toEqual([{ hwnd: childHwnd, cmd: SW_SHOWNA }]);
+    expect(SW_SHOWNA).toBe(8);
+
+    // Already visible: skip ShowWindow entirely.
+    expect(native!.ensureRenderWidgetVisible(0x10n)).toBe(false);
+    expect(showCalls).toHaveLength(1);
+
+    // Missing child (e.g. window tearing down): no native show attempt.
+    child = null;
+    expect(native!.ensureRenderWidgetVisible(0x10n)).toBe(false);
+    expect(showCalls).toHaveLength(1);
+  });
+
+  it('initializes real koffi Win32 bindings cleanly on Windows', () => {
+    if (process.platform !== 'win32') return;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const native = createKoffiWin32Native();
+      expect(native).not.toBeNull();
+      expect(warn).not.toHaveBeenCalled();
+      const theme = native!.getTaskbarTheme();
+      expect(theme === 'light' || theme === 'dark' || theme === null).toBe(true);
+      const tray = native!.findShellTrayWindow();
+      if (tray) {
+        expect(native!.getClassName(tray).toLowerCase()).toBe('shell_traywnd');
+      }
     } finally {
       warn.mockRestore();
     }

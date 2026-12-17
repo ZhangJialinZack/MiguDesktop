@@ -39,6 +39,7 @@ export interface ScreenPoint {
 export type LyricsMode = 'double' | 'single';
 export type LyricsSurface = 'floating' | 'taskbar';
 export type TaskbarLyricsAlign = 'left' | 'right';
+export type TaskbarTheme = 'light' | 'dark';
 export type AudioQuality = 'PQ' | 'HQ' | 'SQ' | 'ZQ24';
 
 export interface LyricsSettings {
@@ -108,6 +109,7 @@ export interface LyricsSnapshot {
   lyrics: LyricsState;
   playback: PlaybackState;
   settings: LyricsSettings;
+  taskbarTheme?: TaskbarTheme | null;
 }
 
 export interface BridgeLyricsPayload {

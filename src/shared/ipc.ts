@@ -16,6 +16,7 @@ import type {
   ShortcutStatusMap,
   ShortcutUpdateResult,
   StartupResult,
+  TaskbarTheme,
   UpdateState,
 } from './types';
 
@@ -94,6 +95,7 @@ export const IPC = {
   EventLyricsVisibilityChanged: 'event:lyrics-visibility-changed',
   EventLyricsStateChanged: 'event:lyrics-state-changed',
   EventLyricsSettingsChanged: 'event:lyrics-settings-changed',
+  EventTaskbarThemeChanged: 'event:taskbar-theme-changed',
   EventAudioQualityChanged: 'event:audio-quality-changed',
 } as const;
 
@@ -174,6 +176,7 @@ export interface IpcEventMap {
   [IPC.EventLyricsVisibilityChanged]: boolean;
   [IPC.EventLyricsStateChanged]: LyricsState;
   [IPC.EventLyricsSettingsChanged]: LyricsSettings;
+  [IPC.EventTaskbarThemeChanged]: TaskbarTheme | null;
   [IPC.EventAudioQualityChanged]: AudioQuality;
 }
 
@@ -233,6 +236,9 @@ export interface LyricsApi {
   onLyricsState(listener: (state: LyricsState) => void): Unsubscribe;
   onPlaybackChanged(listener: (state: PlaybackState) => void): Unsubscribe;
   onSettingsChanged(listener: (settings: LyricsSettings) => void): Unsubscribe;
+  onTaskbarThemeChanged(
+    listener: (theme: TaskbarTheme | null) => void,
+  ): Unsubscribe;
   command(command: LyricsCommand): Promise<void>;
   startDrag(): void;
   dragMove(): void;

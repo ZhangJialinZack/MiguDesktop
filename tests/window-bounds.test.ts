@@ -10,6 +10,7 @@ import {
   validateRequestedWindowSize,
   type BoundsDisplay,
 } from '../src/main/window-bounds';
+import { TASKBAR_LYRICS_WIDTH } from '../src/shared/defaults';
 import type { WindowBounds } from '../src/shared/types';
 
 const primary: BoundsDisplay = {
@@ -273,29 +274,106 @@ describe('resolveTaskbarLyricsBounds', () => {
     workArea: { x: 0, y: 0, width: 1920, height: 1032 },
   };
 
+  it('keeps the compact taskbar width constant at 300px', () => {
+    expect(TASKBAR_LYRICS_WIDTH).toBe(300);
+  });
+
   it('anchors to the bottom-left Win11 taskbar strip (48px height)', () => {
-    expect(resolveTaskbarLyricsBounds([win11Display], 'left', null, 380)).toEqual({
+    expect(
+      resolveTaskbarLyricsBounds([win11Display], 'left', null, TASKBAR_LYRICS_WIDTH),
+    ).toEqual({
       x: 12,
       y: 1032,
-      width: 380,
+      width: 300,
       height: 48,
     });
   });
 
   it('anchors to the bottom-right strip clearing the tray when right-aligned', () => {
-    expect(resolveTaskbarLyricsBounds([win11Display], 'right', null, 380)).toEqual({
-      x: 1320,
+    expect(
+      resolveTaskbarLyricsBounds([win11Display], 'right', null, TASKBAR_LYRICS_WIDTH),
+    ).toEqual({
+      x: 1400,
       y: 1032,
-      width: 380,
+      width: 300,
       height: 48,
     });
   });
 
   it('clamps a saved horizontal offset within the display bounds', () => {
-    expect(resolveTaskbarLyricsBounds([win11Display], 'left', 1800, 380)).toEqual({
-      x: 1540,
+    expect(
+      resolveTaskbarLyricsBounds([win11Display], 'left', 1800, TASKBAR_LYRICS_WIDTH),
+    ).toEqual({
+      x: 1620,
       y: 1032,
-      width: 380,
+      width: 300,
+      height: 48,
+    });
+  });
+
+  it('anchors right-aligned lyrics just left of TrayNotifyWnd with a 12 DIP margin', () => {
+    const trayAvoidRightPx = 1688;
+    expect(
+      resolveTaskbarLyricsBounds(
+        [win11Display],
+        'right',
+        null,
+        TASKBAR_LYRICS_WIDTH,
+        trayAvoidRightPx,
+      ),
+    ).toEqual({
+      x: 1388,
+      y: 1032,
+      width: 300,
+      height: 48,
+    });
+  });
+
+  it('clamps saved/dragged offsets so lyrics never cover the system tray', () => {
+    const trayAvoidRightPx = 1500;
+    expect(
+      resolveTaskbarLyricsBounds(
+        [win11Display],
+        'right',
+        1800,
+        TASKBAR_LYRICS_WIDTH,
+        trayAvoidRightPx,
+      ).x,
+    ).toBe(1200);
+    expect(
+      resolveTaskbarLyricsBounds(
+        [win11Display],
+        'left',
+        1400,
+        TASKBAR_LYRICS_WIDTH,
+        trayAvoidRightPx,
+      ).x,
+    ).toBe(1200);
+    // A manually dragged position that is still in the free area is preserved.
+    expect(
+      resolveTaskbarLyricsBounds(
+        [win11Display],
+        'left',
+        900,
+        TASKBAR_LYRICS_WIDTH,
+        trayAvoidRightPx,
+      ).x,
+    ).toBe(900);
+  });
+
+  it('falls back to existing right alignment when the tray area cannot fit the window', () => {
+    expect(
+      resolveTaskbarLyricsBounds(
+        [win11Display],
+        'right',
+        null,
+        TASKBAR_LYRICS_WIDTH,
+        200,
+      ),
+    ).toEqual({
+      x: 1400,
+      y: 1032,
+      width: 300,
       height: 48,
     });
   });
