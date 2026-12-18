@@ -67,7 +67,7 @@ import { ShortcutManager } from './shortcut-manager';
 import { StartupManager, type StartupAppLike } from './startup-manager';
 import { TrayManager, type SurfaceMode } from './tray-manager';
 import { UpdaterManager } from './updater-manager';
-import { getErrorMessage, truncateText } from './updater-utils';
+import { getErrorMessage, summarizeReleaseNotes } from './updater-utils';
 import { validateRequestedWindowSize } from './window-bounds';
 
 function cleanUserAgent(userAgent: string): string {
@@ -745,7 +745,7 @@ async function bootstrap(): Promise<void> {
         type: 'info',
         title: '发现新版本',
         message: `发现新版本 v${state.latestVersion ?? ''}`,
-        detail: `当前版本 v${app.getVersion()}。\n\n${truncateText(
+        detail: `当前版本 v${app.getVersion()}。\n\n${summarizeReleaseNotes(
           state.releaseNotes,
           600,
         )}\n\n是否打开“设置”查看并安装更新？`,

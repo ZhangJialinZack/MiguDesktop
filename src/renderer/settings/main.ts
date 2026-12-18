@@ -22,6 +22,7 @@ import {
   formatAcceleratorForDisplay,
   keyboardEventToAccelerator,
 } from '../../main/shortcut-manager';
+import { renderUpdateNotesInto } from './update-notes';
 
 declare global {
   interface Window {
@@ -92,7 +93,7 @@ const updateText = byId<HTMLSpanElement>('update-text');
 const showUpdateBtn = byId<HTMLButtonElement>('show-update-btn');
 const updateDetails = byId<HTMLDivElement>('update-details');
 const updateVersionLine = byId<HTMLDivElement>('update-version-line');
-const updateNotes = byId<HTMLPreElement>('update-notes');
+const updateNotes = byId<HTMLDivElement>('update-notes');
 const downloadProgress = byId<HTMLDivElement>('download-progress');
 const downloadProgressFill = byId<HTMLDivElement>('download-progress-fill');
 const downloadProgressLabel = byId<HTMLSpanElement>('download-progress-label');
@@ -661,10 +662,15 @@ function setVersionLine(mainText: string, subText?: string): void {
   }
 }
 
+function renderUpdateNotes(notes: string): void {
+  renderUpdateNotesInto(updateNotes, notes);
+}
+
 function resetUpdateDetails(): void {
   updateDetails.hidden = true;
   updateVersionLine.hidden = true;
   updateNotes.hidden = true;
+  updateNotes.replaceChildren();
   downloadProgress.hidden = true;
   updatePrimaryBtn.hidden = true;
   openReleaseBtn.hidden = true;
@@ -721,8 +727,8 @@ function renderUpdater(): void {
         `当前版本 v${state.currentVersion}`,
       );
       if (state.releaseNotes.trim()) {
+        renderUpdateNotes(state.releaseNotes);
         updateNotes.hidden = false;
-        updateNotes.textContent = state.releaseNotes;
       }
       updatePrimaryBtn.hidden = false;
       updatePrimaryBtn.textContent = '立即下载并安装';
@@ -739,8 +745,8 @@ function renderUpdater(): void {
       updateText.textContent = `正在下载更新 v${state.latestVersion ?? ''}…`;
       updateDetails.hidden = false;
       if (state.releaseNotes.trim()) {
+        renderUpdateNotes(state.releaseNotes);
         updateNotes.hidden = false;
-        updateNotes.textContent = state.releaseNotes;
       }
       downloadProgress.hidden = false;
       downloadProgressFill.style.width = `${percent}%`;
@@ -752,8 +758,8 @@ function renderUpdater(): void {
       updateText.textContent = `更新 v${state.latestVersion ?? ''} 已下载完成，重启即可安装`;
       updateDetails.hidden = false;
       if (state.releaseNotes.trim()) {
+        renderUpdateNotes(state.releaseNotes);
         updateNotes.hidden = false;
-        updateNotes.textContent = state.releaseNotes;
       }
       updatePrimaryBtn.hidden = false;
       updatePrimaryBtn.textContent = '重启并安装';

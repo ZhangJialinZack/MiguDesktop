@@ -120,8 +120,182 @@ export function truncateText(value: string, maxLength: number): string {
   return `${value.slice(0, maxLength - 1).trimEnd()}…`;
 }
 
+/**
+ * Shorten release notes for the update dialog while preferring to cut at a
+ * line boundary instead of slicing a sentence in half.
+ */
+export function summarizeReleaseNotes(value: string, maxLength = 600): string {
+  if (maxLength <= 0) return '';
+  if (value.length <= maxLength) return value;
+  if (maxLength === 1) return '…';
+  const window = value.slice(0, Math.max(0, maxLength - 2));
+  const lastLineBreak = window.lastIndexOf('\n');
+  if (lastLineBreak >= Math.floor(window.length * 0.55)) {
+    const clipped = window.slice(0, lastLineBreak).trimEnd();
+    if (clipped) return `${clipped}\n…`;
+  }
+  return truncateText(value, maxLength);
+}
+
 export function normalizeLineEndings(value: string): string {
   return value.replace(/\r\n?/g, '\n').trim();
+}
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+const HTML_ENTITY_PATTERN =
+  /&(nbsp|amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/gi;
+
+/**
+ * Decode the small set of HTML entities used by GitHub release notes in a
+ * single pass. Single-pass replacement intentionally avoids turning
+ * `&amp;lt;` into `<` (double unescaping).
+ */
+export function decodeHtmlEntities(text: string): string {
+  return text.replace(
+    HTML_ENTITY_PATTERN,
+    (match: string, body: string): string => {
+      const entity = body.toLowerCase();
+      const named = NAMED_HTML_ENTITIES[entity];
+      if (named !== undefined) return named;
+      let code: number;
+      if (entity.startsWith('#x')) {
+        code = Number.parseInt(entity.slice(2), 16);
+      } else {
+        code = Number.parseInt(entity.slice(1), 10);
+      }
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) {
+        return match;
+      }
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return match;
+      }
+    },
+  );
+}
+
+function stripHtmlReleaseNotes(raw: string): string {
+  let text = raw.replace(/\r\n?/g, '\n');
+  // Remove dangerous/non-content blocks including an unclosed trailing tag.
+  text = text.replace(
+    /<script\b[^>]*>[\s\S]*?(?:<\/script\s*>|$)/gi,
+    '',
+  );
+  text = text.replace(
+    /<style\b[^>]*>[\s\S]*?(?:<\/style\s*>|$)/gi,
+    '',
+  );
+  // Drop HTML comments so they never leak into the rendered notes.
+  text = text.replace(/<!--[\s\S]*?-->/g, '');
+  // Headings become isolated lines with blank lines around them.
+  text = text.replace(
+    /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi,
+    (_match: string, _level: string, inner: string): string =>
+      `\n\n${inner.replace(/\s+/g, ' ').trim()}\n\n`,
+  );
+  // List items become bullet lines. Paragraph tags inside <li> are removed
+  // before paragraph newline conversion so they cannot split a bullet item.
+  text = text.replace(
+    /<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi,
+    (_match: string, inner: string): string => {
+      const content = inner
+        .replace(/<\/?p\b[^>]*>/gi, ' ')
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return `\n• ${content}\n`;
+    },
+  );
+  text = text.replace(/<br\s*\/?>/gi, '\n');
+  text = text.replace(/<\/(?:p|div|ul|ol|tr|blockquote)\s*>/gi, '\n');
+  // Strip all remaining tags while keeping their text content.
+  text = text.replace(/<\/?[a-zA-Z][^>]*>/g, '');
+  return decodeHtmlEntities(text);
+}
+
+function cleanMarkdownLine(line: string): string {
+  return line
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+    .replace(/~~([^~\n]+?)~~/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/(^|[^*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)/g, '$1$2')
+    .replace(/(^|[^\w])__([^_\n]+?)__(?=[^\w]|$)/g, '$1$2');
+}
+
+function stripMarkdownReleaseNotes(text: string): string[] {
+  const lines: string[] = [];
+  let insideCodeFence = false;
+  for (const rawLine of text.split('\n')) {
+    let line = rawLine.trim();
+    if (/^(?:```|~~~)/.test(line)) {
+      insideCodeFence = !insideCodeFence;
+      continue;
+    }
+    if (insideCodeFence) {
+      lines.push(line);
+      continue;
+    }
+    line = line.replace(/^(?:>\s?)+/, '');
+    line = line.replace(/^[-*+]\s+/, '• ');
+    const headingMatch = /^#{1,6}\s+(.*)$/.exec(line);
+    if (headingMatch) {
+      const heading = cleanMarkdownLine(headingMatch[1]!).trim();
+      if (heading) {
+        lines.push('', heading, '');
+      } else {
+        lines.push('');
+      }
+      continue;
+    }
+    line = cleanMarkdownLine(line).trim();
+    line = line.replace(/[ \t]+/g, ' ');
+    line = line.replace(/^•\s+/, '• ');
+    lines.push(line);
+  }
+  return lines;
+}
+
+/**
+ * Convert HTML (electron-updater GitHub Atom) or Markdown (GitHub REST API
+ * release body) release notes into clean plain text for safe textContent
+ * rendering in dialogs and the Settings window.
+ */
+export function releaseNotesToPlainText(raw: string): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  const htmlCleaned = stripHtmlReleaseNotes(raw);
+  const lines = stripMarkdownReleaseNotes(htmlCleaned);
+
+  const compacted: string[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (line === '') {
+      const previous = compacted.at(-1);
+      let nextIndex = index + 1;
+      while (nextIndex < lines.length && lines[nextIndex] === '') {
+        nextIndex += 1;
+      }
+      const next = nextIndex < lines.length ? lines[nextIndex] : undefined;
+      if (previous?.startsWith('• ') && next?.startsWith('• ')) {
+        continue;
+      }
+      compacted.push('');
+      continue;
+    }
+    compacted.push(line);
+  }
+
+  return compacted.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
@@ -129,15 +303,15 @@ export function normalizeLineEndings(value: string): string {
  * text (the renderer always assigns it via textContent).
  */
 export function formatReleaseNotes(notes: unknown, maxLength = 4000): string {
-  let text = '';
+  const blocks: string[] = [];
 
   if (typeof notes === 'string') {
-    text = normalizeLineEndings(notes);
+    const clean = releaseNotesToPlainText(notes);
+    if (clean) blocks.push(clean);
   } else if (Array.isArray(notes)) {
-    const blocks: string[] = [];
     for (const entry of notes) {
       if (typeof entry === 'string') {
-        const clean = normalizeLineEndings(entry);
+        const clean = releaseNotesToPlainText(entry);
         if (clean) blocks.push(clean);
         continue;
       }
@@ -148,15 +322,15 @@ export function formatReleaseNotes(notes: unknown, maxLength = 4000): string {
           : typeof entry.notes === 'string'
             ? entry.notes
             : '';
-      const note = normalizeLineEndings(noteSource);
+      const note = releaseNotesToPlainText(noteSource);
       if (!note) continue;
       const version =
         typeof entry.version === 'string' ? normalizeVersion(entry.version) : '';
       blocks.push(version ? `【v${version}】\n${note}` : note);
     }
-    text = blocks.join('\n\n');
   }
 
+  const text = blocks.join('\n\n').trim();
   if (!text) return DEFAULT_RELEASE_NOTES;
   return truncateText(text, maxLength);
 }

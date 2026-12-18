@@ -889,8 +889,8 @@ button {
 
 .update-notes {
   margin: 7px 0 0;
-  padding: 8px 10px;
-  max-height: 120px;
+  padding: 9px 11px;
+  max-height: 176px;
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -898,13 +898,62 @@ button {
   color: var(--text-soft);
   font-family: inherit;
   font-size: 11.5px;
-  line-height: 17px;
-  white-space: pre-wrap;
+  line-height: 18px;
+  white-space: normal;
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar) transparent;
+}
+
+.update-notes-heading {
+  margin: 12px 0 6px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 17px;
+}
+
+.update-notes-heading:first-child {
+  margin-top: 0;
+}
+
+.update-notes-paragraph {
+  margin: 0 0 7px;
+  color: var(--text-soft);
+}
+
+.update-notes-paragraph:last-child {
+  margin-bottom: 0;
+}
+
+.update-notes ul {
+  margin: 0 0 8px;
+  padding-left: 16px;
+  list-style: disc;
+}
+
+.update-notes ul:last-child {
+  margin-bottom: 0;
+}
+
+.update-notes li {
+  margin: 0 0 4px;
+  color: var(--text-soft);
+}
+
+.update-notes li::marker {
+  color: var(--accent);
+}
+
+.update-notes li:last-child {
+  margin-bottom: 0;
+}
+
+.update-notes li strong {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .download-progress {
