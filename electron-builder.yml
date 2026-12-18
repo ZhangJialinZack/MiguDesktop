@@ -41,5 +41,5 @@ nsis:
 publish:
   provider: github
   owner: luck9527c-eng
-  repo: migu-music
+  repo: MiguDesktop
   releaseType: release

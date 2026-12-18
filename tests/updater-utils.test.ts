@@ -62,16 +62,16 @@ describe('version comparison', () => {
 describe('release URLs and text formatting', () => {
   it('builds GitHub tag URLs with a single v prefix', () => {
     expect(buildReleaseUrl('0.2.0')).toBe(
-      'https://github.com/luck9527c-eng/migu-music/releases/tag/v0.2.0',
+      'https://github.com/luck9527c-eng/MiguDesktop/releases/tag/v0.2.0',
     );
     expect(buildReleaseUrl('v1.0.0-beta.1')).toBe(
-      'https://github.com/luck9527c-eng/migu-music/releases/tag/v1.0.0-beta.1',
+      'https://github.com/luck9527c-eng/MiguDesktop/releases/tag/v1.0.0-beta.1',
     );
     expect(buildReleaseUrl('bad')).toBe(
-      'https://github.com/luck9527c-eng/migu-music/releases',
+      'https://github.com/luck9527c-eng/MiguDesktop/releases',
     );
     expect(GITHUB_LATEST_RELEASE_API).toBe(
-      'https://api.github.com/repos/luck9527c-eng/migu-music/releases/latest',
+      'https://api.github.com/repos/luck9527c-eng/MiguDesktop/releases/latest',
     );
   });
 
@@ -114,7 +114,7 @@ describe('releaseNotesToPlainText HTML & Markdown cleaning', () => {
     '### 任务栏歌词底层重构',
     '',
     '- **告别失焦闪烁**：使用 `GWLP_HWNDPARENT = Shell_TrayWnd` 绑定任务栏',
-    '- __精准层级__：*显著*减少 `SetWindowPos` 调用，详见 [更新说明](https://github.com/luck9527c-eng/migu-music/releases/tag/v1.0.1)',
+    '- __精准层级__：*显著*减少 `SetWindowPos` 调用，详见 [更新说明](https://github.com/luck9527c-eng/MiguDesktop/releases/tag/v1.0.1)',
     '- 截图 ![示意图](https://example.com/notes.png) 与 ~~旧方案~~ 已移除',
     '',
     '> 提示：`Shell_TrayWnd` 与 `GWLP_HWNDPARENT` 标识符保持不变。',
@@ -266,7 +266,7 @@ describe('parseGitHubRelease', () => {
     tag_name: 'v0.2.0',
     name: 'MiguDesktop v0.2.0',
     body: '## 更新\r\n- 新增迷你播放器\r\n- 修复问题',
-    html_url: 'https://github.com/luck9527c-eng/migu-music/releases/tag/v0.2.0',
+    html_url: 'https://github.com/luck9527c-eng/MiguDesktop/releases/tag/v0.2.0',
     published_at: '2026-01-02T03:04:05Z',
     prerelease: false,
     draft: false,
@@ -275,7 +275,7 @@ describe('parseGitHubRelease', () => {
         name: 'MiguDesktop-Setup-0.2.0-x64.exe',
         size: 12345678,
         browser_download_url:
-          'https://github.com/luck9527c-eng/migu-music/releases/download/v0.2.0/MiguDesktop-Setup-0.2.0-x64.exe',
+          'https://github.com/luck9527c-eng/MiguDesktop/releases/download/v0.2.0/MiguDesktop-Setup-0.2.0-x64.exe',
       },
     ],
   };
@@ -310,7 +310,7 @@ describe('parseGitHubRelease', () => {
       '0.1.0',
     );
     expect(release.htmlUrl).toBe(
-      'https://github.com/luck9527c-eng/migu-music/releases/tag/v0.2.0',
+      'https://github.com/luck9527c-eng/MiguDesktop/releases/tag/v0.2.0',
     );
     expect(release.notes).toBe(DEFAULT_RELEASE_NOTES);
     expect(release.name).toBe('MiguDesktop v0.2.0');
@@ -323,7 +323,7 @@ describe('parseGitHubRelease', () => {
       name: 'v0.2.0',
       notes: DEFAULT_RELEASE_NOTES,
       htmlUrl:
-        'https://github.com/luck9527c-eng/migu-music/releases/tag/v0.2.0',
+        'https://github.com/luck9527c-eng/MiguDesktop/releases/tag/v0.2.0',
       publishedAt: '',
       prerelease: false,
       draft: false,
