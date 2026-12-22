@@ -2,11 +2,12 @@ name: Build Mac installer
 on:
   push:
     tags: ['v*-mac-test.*']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
