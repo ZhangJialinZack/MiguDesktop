@@ -232,6 +232,7 @@ export interface SettingsApi {
 }
 
 export interface LyricsApi {
+  supportsTaskbar: boolean;
   getSnapshot(): Promise<LyricsSnapshot>;
   onLyricsState(listener: (state: LyricsState) => void): Unsubscribe;
   onPlaybackChanged(listener: (state: PlaybackState) => void): Unsubscribe;

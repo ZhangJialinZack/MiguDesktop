@@ -52,6 +52,7 @@ const fontDownBtn = byId<HTMLButtonElement>('font-down-btn');
 const fontUpBtn = byId<HTMLButtonElement>('font-up-btn');
 const modeBtn = byId<HTMLButtonElement>('mode-btn');
 const surfaceBtn = byId<HTMLButtonElement>('surface-btn');
+if (!api.supportsTaskbar) surfaceBtn.style.display = 'none';
 const themeBtn = byId<HTMLButtonElement>('theme-btn');
 const lockBtn = byId<HTMLButtonElement>('lock-btn');
 const closeBtn = byId<HTMLButtonElement>('close-btn');

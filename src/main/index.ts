@@ -186,6 +186,7 @@ async function bootstrap(): Promise<void> {
     path.join(app.getPath('userData'), SETTINGS_FILE_NAME),
   );
   let settings: Settings = configStore.load();
+  if (process.platform === 'darwin') settings.lyrics.surface = 'floating';
   let playbackState: PlaybackState = createIdlePlaybackState();
   let lyricsState: LyricsState = createIdleLyricsState();
   let lyricsRequestSeq = 0;
@@ -365,7 +366,7 @@ async function bootstrap(): Promise<void> {
     if (typeof patch.visible === 'boolean') nextLyrics.visible = patch.visible;
     if (typeof patch.locked === 'boolean') nextLyrics.locked = patch.locked;
     if (patch.surface === 'floating' || patch.surface === 'taskbar') {
-      nextLyrics.surface = patch.surface;
+      nextLyrics.surface = process.platform === 'darwin' ? 'floating' : patch.surface;
     }
     if (patch.mode === 'single' || patch.mode === 'double') {
       nextLyrics.mode = patch.mode;

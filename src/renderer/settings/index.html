@@ -55,7 +55,7 @@
             </div>
           </div>
 
-          <div class="row divider">
+          <div data-windows-only class="row divider">
             <div class="row-text">
               <div class="row-title">开机自动启动</div>
               <div class="hint">启用后开机时静默启动到系统托盘</div>
@@ -154,7 +154,7 @@
             <div class="row-text">
               <div class="row-title">启用全局快捷键</div>
               <div class="hint">
-                关闭后将注销所有自定义快捷键；系统媒体键由 Windows 媒体控制接管
+                关闭后将注销所有自定义快捷键<span data-windows-only>；系统媒体键由 Windows 媒体控制接管</span>
               </div>
             </div>
             <label class="switch">
@@ -174,13 +174,13 @@
             <span class="hint footer-hint"
               >点击快捷键输入框后按下组合键 · Backspace
               清空 · Esc
-              取消。媒体播放键由系统媒体控制（SMTC）接管，不建议绑定。</span
+              取消。<span data-windows-only>媒体播放键由系统媒体控制（SMTC）接管，不建议绑定。</span></span
             >
           </div>
         </section>
 
         <section class="card" aria-labelledby="lyrics-title">
-          <h2 id="lyrics-title">桌面歌词与任务栏歌词</h2>
+          <h2 id="lyrics-title">桌面歌词<span data-windows-only>与任务栏歌词</span></h2>
 
           <div class="row">
             <div class="row-text">
@@ -297,7 +297,7 @@
             </div>
           </div>
 
-          <div class="setting-block divider">
+          <div data-windows-only class="setting-block divider">
             <div class="row-title">歌词展示形式</div>
             <div class="hint">
               内置双形态一键切换，无需安装任何第三方任务栏歌词软件
@@ -320,7 +320,7 @@
             </div>
           </div>
 
-          <div class="setting-block divider" id="taskbar-align-block">
+          <div data-windows-only class="setting-block divider" id="taskbar-align-block">
             <div class="row-title">任务栏贴靠位置</div>
             <div class="hint">
               任务栏歌词自动适配系统任务栏高度，解锁时也可直接水平拖动微调位置
@@ -353,7 +353,7 @@
             </div>
           </div>
 
-          <div class="lyrics-smtc">
+          <div data-windows-only class="lyrics-smtc">
             <div class="row-title">Windows SMTC 兼容</div>
             <p class="hint lyrics-smtc-desc">
               除内置悬浮与任务栏歌词外，MiguDesktop 仍持续输出标准 Windows SMTC
@@ -362,7 +362,7 @@
           </div>
         </section>
 
-        <section class="card" aria-labelledby="updates-title">
+        <section data-windows-only class="card" aria-labelledby="updates-title">
           <h2 id="updates-title">版本与更新</h2>
 
           <div class="update-head">
@@ -478,7 +478,7 @@
                 MiguDesktop
                 <span class="mono" id="about-version">v1.0.2</span>
               </div>
-              <div class="hint">Windows 10/11 桌面端 · Electron + TypeScript</div>
+              <div class="hint"><span data-windows-only>Windows 10/11 </span>桌面端 · Electron + TypeScript</div>
               <button id="open-repo-btn" class="link-btn repo-link" type="button">
                 github.com/luck9527c-eng/MiguDesktop ↗
               </button>

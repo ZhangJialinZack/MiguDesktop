@@ -97,6 +97,8 @@ MiguDesktop 直接承载咪咕音乐官方 v5 网页（`https://music.migu.cn/v5
 
 所有快捷键均可在「设置 → 全局快捷键」中自由录制、清空或一键关闭；键盘自带的硬件媒体键由 Windows SMTC 原生接管。
 
+macOS 上将表中的 `Ctrl + Alt` 替换为 `Command + Option`。例如 `⌘ + ⌥ + M` 切换迷你播放器，`⌘ + ⌥ + L` 切换桌面歌词。
+
 | 功能 | 默认快捷键 |
 | --- | --- |
 | 播放 / 暂停 | `Ctrl + Alt + Space` |

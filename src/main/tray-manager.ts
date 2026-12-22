@@ -110,6 +110,7 @@ export class TrayManager {
         click: () => this.options.onToggleLyrics(),
       },
       {
+        visible: process.platform !== 'darwin',
         label:
           settings.lyrics.surface === 'taskbar'
             ? '切换为悬浮桌面歌词'
@@ -121,6 +122,7 @@ export class TrayManager {
         click: () => this.options.onToggleLyricsLock(),
       },
       {
+        visible: process.platform !== 'darwin',
         label: '开机自动启动',
         type: 'checkbox',
         checked: settings.launchAtStartup,
@@ -129,6 +131,7 @@ export class TrayManager {
         },
       },
       {
+        visible: process.platform !== 'darwin',
         label: '检查新版本',
         click: () => this.options.onCheckUpdates(),
       },

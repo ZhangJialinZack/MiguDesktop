@@ -334,6 +334,7 @@ function mapEventKey(event: KeyboardEventLike): string | null {
  */
 export function keyboardEventToAccelerator(
   event: KeyboardEventLike,
+  platform = 'win32',
 ): string | null {
   if (!event || typeof event.key !== 'string' || !event.key) return null;
   if (MODIFIER_KEYS.has(event.key)) return null;
@@ -345,16 +346,18 @@ export function keyboardEventToAccelerator(
   if (!key) return null;
 
   const modifiers: string[] = [];
-  if (event.ctrlKey) modifiers.push('CommandOrControl');
+  const mac = platform === 'darwin';
+  if (mac && event.metaKey) modifiers.push('CommandOrControl');
+  if (event.ctrlKey) modifiers.push(mac ? 'Control' : 'CommandOrControl');
   if (event.altKey) modifiers.push('Alt');
   if (event.shiftKey) modifiers.push('Shift');
-  if (event.metaKey) modifiers.push('Super');
+  if (!mac && event.metaKey) modifiers.push('Super');
 
   return [...modifiers, key].join('+');
 }
 
-/** Pretty display for Windows users (Ctrl instead of CommandOrControl). */
-export function formatAcceleratorForDisplay(accelerator: string): string {
+/** Match the keys Electron registers on the host. */
+export function formatAcceleratorForDisplay(accelerator: string, platform = 'win32'): string {
   if (!accelerator) return '';
   return accelerator
     .split('+')
@@ -362,6 +365,7 @@ export function formatAcceleratorForDisplay(accelerator: string): string {
       switch (token.toLowerCase()) {
         case 'commandorcontrol':
         case 'cmdorctrl':
+          return platform === 'darwin' ? 'Cmd' : 'Ctrl';
         case 'control':
         case 'ctrl':
           return 'Ctrl';
@@ -371,9 +375,10 @@ export function formatAcceleratorForDisplay(accelerator: string): string {
         case 'meta':
         case 'win':
         case 'windows':
-          return 'Win';
+          return platform === 'darwin' ? 'Cmd' : 'Win';
+        case 'alt':
         case 'option':
-          return 'Alt';
+          return platform === 'darwin' ? 'Option' : 'Alt';
         default:
           return token;
       }

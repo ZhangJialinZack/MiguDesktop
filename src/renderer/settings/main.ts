@@ -326,7 +326,7 @@ function renderShortcuts(): void {
       input.classList.add('placeholder');
       inputText.textContent = '未设置（点击录制）';
     } else {
-      inputText.textContent = formatAcceleratorForDisplay(accelerator);
+      inputText.textContent = formatAcceleratorForDisplay(accelerator, appInfo?.platform);
     }
     input.append(inputText);
     input.addEventListener('click', () => startRecording(action));
@@ -437,7 +437,7 @@ function onRecordingKeyDown(event: KeyboardEvent): void {
     return;
   }
 
-  const accelerator = keyboardEventToAccelerator(event);
+  const accelerator = keyboardEventToAccelerator(event, appInfo?.platform);
   if (!accelerator) {
     const hint = shortcutList.querySelector<HTMLElement>(
       `button[data-action="${recordingAction}"] .accel-text`,
@@ -469,6 +469,7 @@ async function applyShortcut(
       showToast(
         `${label} 已设置为 ${formatAcceleratorForDisplay(
           result.status.accelerator || accelerator,
+          appInfo?.platform,
         )}`,
       );
     } else if (!result.settings.shortcuts.enabled) {
@@ -1106,6 +1107,11 @@ async function init(): Promise<void> {
     ]);
 
   appInfo = info;
+  if (info.platform === 'darwin') {
+    document.querySelectorAll<HTMLElement>('[data-windows-only]').forEach((element) => {
+      element.hidden = true;
+    });
+  }
   settings = pendingSettings ?? initialSettings;
   shortcutStatuses = pendingShortcutStatuses ?? initialStatuses;
   updaterState = pendingUpdaterState ?? initialUpdater;

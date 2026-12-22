@@ -32,6 +32,7 @@ function subscribe<T>(
 }
 
 const api: LyricsApi = {
+  supportsTaskbar: process.platform !== 'darwin',
   getSnapshot: () => invoke<LyricsSnapshot>(IPC.LyricsGetSnapshot),
   onLyricsState: (listener) =>
     subscribe<LyricsState>(IPC.EventLyricsStateChanged, listener),

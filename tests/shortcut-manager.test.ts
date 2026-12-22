@@ -356,3 +356,21 @@ describe('formatAcceleratorForDisplay', () => {
     expect(formatAcceleratorForDisplay('')).toBe('');
   });
 });
+
+describe('macOS shortcut recording', () => {
+  it('round-trips the mini player shortcut even with an Option-modified character', () => {
+    const recorded = keyboardEventToAccelerator({
+      key: 'µ', code: 'KeyM', metaKey: true, altKey: true,
+    }, 'darwin');
+    expect(recorded).toBe(DEFAULT_ACCELERATORS.toggleMiniPlayer);
+    expect(formatAcceleratorForDisplay(recorded!, 'darwin')).toBe('Cmd+Option+M');
+  });
+
+  it('preserves physical Control independently of Command', () => {
+    const recorded = keyboardEventToAccelerator({
+      key: 'l', code: 'KeyL', ctrlKey: true,
+    }, 'darwin');
+    expect(recorded).toBe('Control+L');
+    expect(formatAcceleratorForDisplay(recorded!, 'darwin')).toBe('Ctrl+L');
+  });
+});

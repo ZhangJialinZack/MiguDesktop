@@ -555,7 +555,7 @@ export class MainWindowController {
         click: () => this.options.onToggleMiniPlayer(),
       },
       { label: '设置...', click: () => this.options.onOpenSettings() },
-      { label: '检查新版本', click: () => this.options.onCheckUpdates() },
+      { visible: process.platform !== 'darwin', label: '检查新版本', click: () => this.options.onCheckUpdates() },
     );
 
     Menu.buildFromTemplate(template).popup({ window: this.win });
