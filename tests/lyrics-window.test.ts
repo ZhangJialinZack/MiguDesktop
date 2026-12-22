@@ -505,7 +505,10 @@ describe('LyricsWindowController Part A/B taskbar and idle lifecycle', () => {
     ctx.controller.hide();
   });
 
-  it('aligns right taskbar lyrics left of TrayNotifyWnd and clamps dragging', () => {
+  it('aligns right taskbar lyrics left of TrayNotifyWnd and clamps dragging', ({ onTestFinished }) => {
+    // The real controller only queries TrayNotifyWnd on Windows.
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const ctx = setup({ surface: 'taskbar', taskbarAlign: 'right' });
     const integration = mocks.FakeTaskbarIntegration.instances.at(-1)!;
     integration.getTrayNotifyRect.mockReturnValue({

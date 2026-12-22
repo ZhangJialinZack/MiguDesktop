@@ -150,6 +150,10 @@ export class UpdaterManager {
    * the updater cannot reach GitHub or has no app-update.yml.
    */
   check(): Promise<UpdateState> {
+    if (process.platform === 'darwin' && this.options.isPackaged) {
+      this.setState({ status: 'error', errorMessage: 'macOS 本地构建暂不支持自动更新，请手动安装新版本。' });
+      return Promise.resolve(this.getState());
+    }
     if (this.downloadPromise) return Promise.resolve(this.getState());
     if (this.checkPromise) return this.checkPromise;
     this.checkPromise = this.doCheck().finally(() => {

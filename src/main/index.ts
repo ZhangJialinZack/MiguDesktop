@@ -120,8 +120,8 @@ if (!hasSingleInstanceLock) {
 
 async function bootstrap(): Promise<void> {
   quitting = false;
-  app.setAppUserModelId(APP_ID);
-  Menu.setApplicationMenu(null);
+  if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
+  if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   const appSession = session.defaultSession;
   // Default-deny all renderer permission requests. Only low-risk capabilities
   // needed by the official v5 SPA are allowed, and only when both the top-level
@@ -159,7 +159,7 @@ async function bootstrap(): Promise<void> {
     // cause DWM to repaint a ghost native caption bar; Menu.setApplicationMenu(null)
     // already ensures no menu bar exists anywhere.
     if (window.title) {
-      window.setMenu(null);
+      if (process.platform !== 'darwin') window.setMenu(null);
     }
     // Windows shutdown/logoff can arrive as a close query or as the final
     // session-end signal. Mark quitting immediately so close handlers never
@@ -836,7 +836,7 @@ async function bootstrap(): Promise<void> {
 
   const trayIconIco = path.join(assetsDir, 'tray-icon.ico');
   const trayIconPng = path.join(assetsDir, 'tray-icon.png');
-  const trayIconPath = fs.existsSync(trayIconIco) ? trayIconIco : trayIconPng;
+  const trayIconPath = process.platform === 'win32' && fs.existsSync(trayIconIco) ? trayIconIco : trayIconPng;
 
   trayManager = new TrayManager({
     iconPath: trayIconPath,
@@ -1131,13 +1131,14 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  if (process.platform === 'darwin') app.on('activate', handleSecondInstance);
   secondInstanceHandler = handleSecondInstance;
   if (secondInstancePending) {
     secondInstancePending = false;
     handleSecondInstance();
   }
 
-  if (app.isPackaged && settings.autoCheckUpdates) {
+  if (process.platform === 'win32' && app.isPackaged && settings.autoCheckUpdates) {
     setTimeout(() => {
       void runAutomaticUpdateCheck().catch((error: unknown) => {
         console.warn('[MiguDesktop] Automatic update check failed:', error);

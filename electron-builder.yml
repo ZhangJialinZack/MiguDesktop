@@ -19,6 +19,14 @@ asarUnpack:
   - "**/node_modules/koffi/**"
 afterPack: scripts/after-pack.cjs
 npmRebuild: false
+mac:
+  category: public.app-category.music
+  icon: assets/icon.png
+  target:
+    - dmg
+    - zip
+  artifactName: MiguDesktop-${version}-mac-${arch}.${ext}
+  publish: null
 win:
   target:
     - target: nsis

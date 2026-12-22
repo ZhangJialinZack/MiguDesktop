@@ -2,7 +2,7 @@
   "name": "migu-desktop",
   "productName": "MiguDesktop",
   "version": "1.0.2",
-  "description": "Unofficial Windows desktop shell for Migu Music with tray lifecycle, mini player, system media controls, global shortcuts and GitHub Releases updates.",
+  "description": "Unofficial Windows and macOS desktop shell for Migu Music with tray lifecycle, mini player, system media controls, global shortcuts and GitHub Releases updates.",
   "author": "MiguDesktop Contributors",
   "license": "UNLICENSED",
   "private": true,
@@ -13,6 +13,7 @@
     "dev": "node scripts/dev.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "dist:mac": "pnpm run build && electron-builder --mac --publish never",
     "dist:win": "pnpm run build && electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {

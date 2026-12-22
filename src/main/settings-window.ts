@@ -71,7 +71,7 @@ export class SettingsWindowController {
     this.win = win;
     this.loaded = false;
     this.hiddenNotified = false;
-    win.setMenu(null);
+    if (process.platform !== 'darwin') win.setMenu(null);
     try {
       win.setMenuBarVisibility(false);
       win.removeMenu();

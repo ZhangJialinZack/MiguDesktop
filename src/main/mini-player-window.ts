@@ -68,7 +68,7 @@ export class MiniPlayerController {
 
     this.win = win;
     this.loaded = false;
-    win.setMenu(null);
+    if (process.platform !== 'darwin') win.setMenu(null);
     try {
       win.setMenuBarVisibility(false);
       win.removeMenu();

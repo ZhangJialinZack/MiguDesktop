@@ -171,7 +171,7 @@ export class MainWindowController {
   private removeMenu(): void {
     const win = this.win;
     if (!win || win.isDestroyed()) return;
-    win.setMenu(null);
+    if (process.platform !== 'darwin') win.setMenu(null);
     try {
       win.setMenuBarVisibility(false);
       win.removeMenu();
@@ -293,7 +293,7 @@ export class MainWindowController {
     if (!this.authWindow || this.authWindow.isDestroyed()) {
       this.authWindow = child;
     }
-    child.setMenu(null);
+    if (process.platform !== 'darwin') child.setMenu(null);
     try {
       child.setMenuBarVisibility(false);
       child.removeMenu();

@@ -4,7 +4,7 @@
 
 # MiguDesktop
 
-**为 Windows 10/11 打造的轻量级咪咕音乐桌面端**
+**支持 Windows 10/11 和 macOS 本地构建的轻量级咪咕音乐桌面端**
 
 基于官方咪咕音乐 v5 网页版封装，补齐网页版缺失的**无损/至臻音质切换**、**内置任务栏歌词与悬浮桌面歌词**、**迷你播放器**、**系统托盘**与**全局快捷键**等原生桌面体验。
 
@@ -155,6 +155,19 @@ pnpm run dist:win
 ```
 
 ---
+
+### macOS 本地打包
+
+在 Mac 上安装 Node.js 22 和 pnpm，进入项目根目录执行：
+
+```bash
+pnpm install --frozen-lockfile
+pnpm run dist:mac
+```
+
+默认按本机架构生成 `release/mac-<架构>/MiguDesktop.app`（Intel 的目录为 `release/mac/`）、DMG 和 ZIP。可追加 `--arm64` 或 `--x64`。仅本机测试时可用 `pnpm run dist:mac -c.mac.identity=-` 指定临时签名。公开分发前需配置 Developer ID 签名和 Apple 公证。命令不会上传产物。
+
+关闭窗口后可从 Dock 或菜单栏恢复。歌词建议使用悬浮模式。Windows 任务栏集成、登录启动和自动更新暂不支持 macOS。
 
 ## ⚠️ 免责声明
 

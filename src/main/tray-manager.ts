@@ -1,4 +1,4 @@
-import { Menu, Tray, type MenuItemConstructorOptions } from 'electron';
+import { Menu, nativeImage, Tray, type MenuItemConstructorOptions } from 'electron';
 import { APP_NAME } from '../shared/defaults';
 import type { PlaybackState, Settings } from '../shared/types';
 import { truncateText } from './updater-utils';
@@ -31,7 +31,11 @@ export class TrayManager {
   private destroyed = false;
 
   constructor(private readonly options: TrayManagerOptions) {
-    this.tray = new Tray(options.iconPath);
+    this.tray = new Tray(
+      process.platform === 'darwin'
+        ? nativeImage.createFromPath(options.iconPath).resize({ width: 18, height: 18 })
+        : options.iconPath,
+    );
     this.tray.setToolTip(APP_NAME);
     this.tray.on('click', () => {
       if (!this.destroyed) this.options.onToggleActiveSurface();

@@ -38,12 +38,21 @@ function createManager(): {
 }
 
 describe('UpdaterManager', () => {
-  beforeEach(() => {
+  beforeEach(({ onTestFinished }) => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     mocks.handlers.clear();
     mocks.autoUpdater.on.mockClear();
     mocks.autoUpdater.checkForUpdates.mockReset();
     mocks.autoUpdater.downloadUpdate.mockReset();
     mocks.autoUpdater.quitAndInstall.mockReset();
+  });
+
+  it('does not query the Windows release feed on macOS', async () => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+    const { manager } = createManager();
+    expect((await manager.check()).errorMessage).toContain('macOS');
+    expect(mocks.autoUpdater.checkForUpdates).not.toHaveBeenCalled();
   });
 
   it('returns the current downloading state from check() without starting another check', async () => {
