@@ -8,8 +8,8 @@
 
 基于官方咪咕音乐 v5 网页版封装，补齐网页版缺失的**无损/至臻音质切换**、**内置任务栏歌词与悬浮桌面歌词**、**迷你播放器**、**系统托盘**与**全局快捷键**等原生桌面体验。
 
-[![Version](https://img.shields.io/badge/version-v1.0.2-F5226D?style=flat-square)](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-0078D6?style=flat-square)](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest)
+[![Version](https://img.shields.io/badge/version-v1.0.2-F5226D?style=flat-square)](https://github.com/ZhangJialinZack/MiguDesktop/tree/main/downloads)
+[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-0078D6?style=flat-square)](#-下载与安装)
 [![Electron](https://img.shields.io/badge/Electron-45.7-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 
@@ -84,21 +84,25 @@ MiguDesktop 直接承载咪咕音乐官方 v5 网页（`https://music.migu.cn/v5
 
 ## 📦 下载与安装
 
-[查看最新版本](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest) · [全部版本](https://github.com/ZhangJialinZack/MiguDesktop/releases)
+当前没有 GitHub Release。完整 DMG 超过 GitHub 普通文件 100MB 上限，且本仓库是 Fork，无法使用 Git LFS，因此安装包拆成两个分卷放在 [`downloads/`](https://github.com/ZhangJialinZack/MiguDesktop/tree/main/downloads)。
 
 **macOS（Apple Silicon）**
 
-[下载 Mac 安装包（Apple Silicon，DMG）](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest/download/MiguDesktop-mac-arm64.dmg) · [SHA-256 校验值](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest/download/SHA256SUMS)
+- [分卷 1](https://github.com/ZhangJialinZack/MiguDesktop/raw/main/downloads/MiguDesktop-mac-arm64.dmg.part-aa)
+- [分卷 2](https://github.com/ZhangJialinZack/MiguDesktop/raw/main/downloads/MiguDesktop-mac-arm64.dmg.part-ab)
+- [SHA-256 校验值](https://github.com/ZhangJialinZack/MiguDesktop/raw/main/downloads/SHA256SUMS)
 
 当前默认版本为 **Ad Hoc 临时签名测试版**，未使用 Developer ID 签名，未通过 Apple 公证。签名不验证开发者身份，macOS 可能阻止首次打开。仅适用于 Apple 芯片 Mac。
 
-1. 从上方下载 DMG 和 SHA256SUMS，在两个文件所在目录运行 `shasum -a 256 -c SHA256SUMS`，确认结果为 OK。如果校验失败，请勿安装。
-2. 打开 DMG，将 MiguDesktop 拖入「应用程序」，推出磁盘映像后从「应用程序」启动。
-3. 若系统无法验证开发者，请先核对来源与校验值。仅在确认信任此版本时，前往「系统设置 → 隐私与安全性」查看该应用的「仍要打开」选项。若系统报告恶意软件或文件损坏，请停止安装。
+1. 下载上面两个分卷和 SHA256SUMS 到同一目录。
+2. 合并安装包：`cat MiguDesktop-mac-arm64.dmg.part-aa MiguDesktop-mac-arm64.dmg.part-ab > MiguDesktop-mac-arm64.dmg`
+3. 运行 `shasum -a 256 -c SHA256SUMS`，确认结果为 OK。如果校验失败，请勿安装。当前校验值为 `03c04412ce70f8a254cad032fa25ffc7c23fa32d09c31878868e53d42634740f`。
+4. 打开 DMG，将 MiguDesktop 拖入「应用程序」，推出磁盘映像后从「应用程序」启动。
+5. 若系统无法验证开发者，请先核对来源与校验值。仅在确认信任此版本时，前往「系统设置 → 隐私与安全性」使用「仍要打开」，或在应用图标上右键选择「打开」。若系统报告恶意软件或文件损坏，请停止安装。
 
 **Windows 10 / 11 x64**
 
-在发布页选择含有 `MiguDesktop-Setup-<version>-x64.exe` 的版本，双击运行安装向导。也可以按下方说明从源码构建。
+可按下方说明从源码构建，或使用上游仓库中的 Windows 安装包。
 
 ---
 
@@ -153,6 +157,7 @@ pnpm run dist:win
 
 ```text
 ├── assets/                 # 应用、托盘与任务栏缩略图图标
+├── downloads/              # Mac Ad Hoc 安装包分卷与 SHA256SUMS
 ├── screenshots/            # README 展示截图（不打入安装包）
 ├── scripts/                # esbuild 构建、dev 启动、图标生成与打包钩子
 ├── src/
