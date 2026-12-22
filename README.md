@@ -88,7 +88,13 @@ MiguDesktop 直接承载咪咕音乐官方 v5 网页（`https://music.migu.cn/v5
 
 **macOS（Apple Silicon）**
 
-打开对应的 DMG，把 MiguDesktop 拖入「应用程序」，再从「应用程序」启动。请先查看发布说明中的签名和公证状态。
+[下载 Mac 安装包（Apple Silicon，DMG）](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest/download/MiguDesktop-mac-arm64.dmg) · [SHA-256 校验值](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest/download/SHA256SUMS)
+
+当前默认版本为 **Ad Hoc 临时签名测试版**，未使用 Developer ID 签名，未通过 Apple 公证。签名不验证开发者身份，macOS 可能阻止首次打开。仅适用于 Apple 芯片 Mac。
+
+1. 从上方下载 DMG 和 SHA256SUMS，在两个文件所在目录运行 `shasum -a 256 -c SHA256SUMS`，确认结果为 OK。如果校验失败，请勿安装。
+2. 打开 DMG，将 MiguDesktop 拖入「应用程序」，推出磁盘映像后从「应用程序」启动。
+3. 若系统无法验证开发者，请先核对来源与校验值。仅在确认信任此版本时，前往「系统设置 → 隐私与安全性」查看该应用的「仍要打开」选项。若系统报告恶意软件或文件损坏，请停止安装。
 
 **Windows 10 / 11 x64**
 
