@@ -8,8 +8,8 @@
 
 基于官方咪咕音乐 v5 网页版封装，补齐网页版缺失的**无损/至臻音质切换**、**内置任务栏歌词与悬浮桌面歌词**、**迷你播放器**、**系统托盘**与**全局快捷键**等原生桌面体验。
 
-[![Version](https://img.shields.io/badge/version-v1.0.2-F5226D?style=flat-square)](https://github.com/luck9527c-eng/MiguDesktop/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D6?style=flat-square)](https://github.com/luck9527c-eng/MiguDesktop/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.2-F5226D?style=flat-square)](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-0078D6?style=flat-square)](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest)
 [![Electron](https://img.shields.io/badge/Electron-45.7-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 
@@ -84,12 +84,15 @@ MiguDesktop 直接承载咪咕音乐官方 v5 网页（`https://music.migu.cn/v5
 
 ## 📦 下载与安装
 
-1. 前往 [GitHub Releases](https://github.com/luck9527c-eng/MiguDesktop/releases) 下载最新版本的 `MiguDesktop-Setup-<version>-x64.exe`（Windows 10 / 11 x64）。
-2. 双击运行安装向导，可自定义安装目录并创建桌面/开始菜单快捷方式。
-3. 后续可在「设置 → 版本与更新」或系统托盘右键菜单中一键检查并安装新版本。
+[查看最新版本](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest) · [全部版本](https://github.com/ZhangJialinZack/MiguDesktop/releases)
 
-> [!NOTE]
-> 安装包目前未购买商业代码签名证书，Windows 首次运行时可能弹出 Microsoft Defender SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+**macOS（Apple Silicon）**
+
+打开对应的 DMG，把 MiguDesktop 拖入「应用程序」，再从「应用程序」启动。请先查看发布说明中的签名和公证状态。
+
+**Windows 10 / 11 x64**
+
+在发布页选择含有 `MiguDesktop-Setup-<version>-x64.exe` 的版本，双击运行安装向导。也可以按下方说明从源码构建。
 
 ---
 

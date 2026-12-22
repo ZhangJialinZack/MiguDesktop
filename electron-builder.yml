@@ -48,6 +48,6 @@ nsis:
   runAfterFinish: true
 publish:
   provider: github
-  owner: luck9527c-eng
+  owner: ZhangJialinZack
   repo: MiguDesktop
   releaseType: release

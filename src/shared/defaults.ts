@@ -18,7 +18,7 @@ export const APP_DESCRIPTION =
 
 export const HOME_URL = 'https://music.migu.cn/';
 
-export const GITHUB_OWNER = 'luck9527c-eng';
+export const GITHUB_OWNER = 'ZhangJialinZack';
 export const GITHUB_REPO = 'MiguDesktop';
 export const REPO_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}`;
 export const RELEASES_PAGE_URL = `${REPO_URL}/releases`;
