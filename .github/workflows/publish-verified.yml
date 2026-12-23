@@ -1,0 +1,31 @@
+name: Publish locally verified Mac DMG
+on:
+  push:
+    tags: ['v*-adhoc.*']
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: downloads
+      - name: Reassemble and verify the locally signed installer
+        working-directory: downloads
+        run: |
+          set -eu
+          cat MiguDesktop-mac-arm64.dmg.part-aa MiguDesktop-mac-arm64.dmg.part-ab > MiguDesktop-mac-arm64.dmg
+          sha256sum --strict -c SHA256SUMS
+      - name: Publish Apple Silicon release
+        working-directory: downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest --repo "$GITHUB_REPOSITORY" \
+            --title "MiguDesktop $GITHUB_REF_NAME · Apple Silicon" \
+            --notes "Mac 测试版，支持日间、夜间、跟随系统和本地播放诊断。仅使用 Ad Hoc 临时签名，未使用 Developer ID 签名，未经 Apple 公证，macOS 可能阻止打开。请核对 SHA256SUMS 后打开 DMG，将应用拖入「应用程序」。" \
+            MiguDesktop-mac-arm64.dmg SHA256SUMS
