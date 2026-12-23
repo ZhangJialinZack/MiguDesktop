@@ -28,7 +28,6 @@ declare global {
 }
 
 const api = window.miguLyrics;
-const THEME_STORAGE_KEY = 'migudesktop:lyrics-theme';
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -64,9 +63,8 @@ const sunIcon = themeBtn.querySelector<SVGElement>('.ico-sun');
 let lyricsState: LyricsState = createIdleLyricsState();
 let playback: PlaybackState = createIdlePlaybackState();
 let lyricsSettings: LyricsSettings = createDefaultLyricsSettings();
-let manualTheme: 'light' | 'dark' | null = loadSavedThemePreference();
 let taskbarTheme: TaskbarTheme | null = null;
-let currentTheme: 'light' | 'dark' = manualTheme ?? detectOsTheme();
+let currentTheme: 'light' | 'dark' = detectOsTheme();
 let loadedCoverUrl = '';
 let failedCoverUrl = '';
 let lastRenderedActiveKey = '';
@@ -84,16 +82,6 @@ let unsubscribeSettings: Unsubscribe | null = null;
 let unsubscribeTaskbarTheme: Unsubscribe | null = null;
 let unsubscribeThemeMedia: (() => void) | null = null;
 const uiEvents = new AbortController();
-
-function loadSavedThemePreference(): 'light' | 'dark' | null {
-  try {
-    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'dark' || saved === 'light') return saved;
-  } catch {
-    // Storage may be unavailable in restricted sessions.
-  }
-  return null;
-}
 
 function detectOsTheme(): 'light' | 'dark' {
   try {
@@ -123,20 +111,12 @@ function watchOsThemeChanges(): void {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     if (typeof media.addEventListener !== 'function') return;
     const listener = (): void => {
-      if (!manualTheme) applyTheme();
+      applyTheme();
     };
     media.addEventListener('change', listener);
     unsubscribeThemeMedia = () => media.removeEventListener('change', listener);
   } catch {
     // Theme change media query is a best-effort enhancement.
-  }
-}
-
-function saveTheme(theme: 'light' | 'dark'): void {
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch {
-    // Storage may be unavailable in restricted sessions.
   }
 }
 
@@ -183,11 +163,11 @@ function resolvePlayedColor(accent: string, theme: 'light' | 'dark'): string {
 }
 
 function applyTheme(): void {
-  currentTheme = manualTheme ?? resolveEnvironmentTheme();
+  currentTheme = resolveEnvironmentTheme();
   root.dataset.theme = currentTheme;
   moonIcon?.toggleAttribute('hidden', currentTheme === 'dark');
   sunIcon?.toggleAttribute('hidden', currentTheme !== 'dark');
-  const nextLabel = currentTheme === 'dark' ? '切换浅色毛玻璃' : '切换深色毛玻璃';
+  const nextLabel = currentTheme === 'dark' ? '切换全局日间模式' : '切换全局夜间模式';
   themeBtn.title = nextLabel;
   themeBtn.setAttribute('aria-label', nextLabel);
   root.style.setProperty(
@@ -563,10 +543,7 @@ surfaceBtn.addEventListener(
 themeBtn.addEventListener(
   'click',
   () => {
-    manualTheme = currentTheme === 'light' ? 'dark' : 'light';
-    currentTheme = manualTheme;
-    saveTheme(manualTheme);
-    applyTheme();
+    runCommand('toggleTheme');
   },
   uiListenerOptions,
 );
@@ -601,7 +578,7 @@ unsubscribeSettings = api.onSettingsChanged((settings) => {
 });
 unsubscribeTaskbarTheme = api.onTaskbarThemeChanged((theme) => {
   taskbarTheme = theme;
-  if (!manualTheme) applyTheme();
+  applyTheme();
 });
 
 window.addEventListener('beforeunload', cleanupRenderer, { once: true });

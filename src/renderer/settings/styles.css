@@ -1249,3 +1249,32 @@ button {
     animation-duration: 0ms !important;
   }
 }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #13151b;
+    --panel: #1e2129;
+    --input-bg: #282c36;
+    --input-hover: #343946;
+    --border: #353945;
+    --border-strong: #52596a;
+    --divider: #30343e;
+    --text: #f3f4f8;
+    --text-soft: #ced2df;
+    --muted: #adb4c5;
+    --muted-2: #929aac;
+    --accent: #ff629a;
+    --accent-hover: #ff88b0;
+    --accent-soft: #422437;
+    --accent-soft-strong: #59263f;
+    --ok: #68df99;
+    --ok-bg: #15382c;
+    --danger: #ff8791;
+    --danger-bg: #46242b;
+    --warn: #ffb669;
+    --warn-bg: #412f21;
+    --scrollbar: #474d5c;
+    --scrollbar-hover: #687184;
+  }
+}

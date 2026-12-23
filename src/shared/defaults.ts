@@ -114,6 +114,7 @@ export function createDefaultLyricsSettings(): LyricsSettings {
 export function createDefaultSettings(): Settings {
   return {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
+    theme: 'system',
     closeAction: 'minimize-to-tray',
     bounds: { ...DEFAULT_BOUNDS },
     miniPlayerPosition: null,
@@ -131,6 +132,7 @@ export function createDefaultSettings(): Settings {
 export function cloneSettings(settings: Settings): Settings {
   return {
     schemaVersion: settings.schemaVersion,
+    theme: settings.theme,
     closeAction: settings.closeAction,
     bounds: { ...settings.bounds },
     miniPlayerPosition: settings.miniPlayerPosition

@@ -31,6 +31,7 @@ export const IPC = {
 
   // Settings window -> main
   SettingsGet: 'settings:get',
+  SettingsSetTheme: 'settings:set-theme',
   SettingsSetCloseAction: 'settings:set-close-action',
   SettingsSetAutoCheckUpdates: 'settings:set-auto-check-updates',
   SettingsSetLaunchAtStartup: 'settings:set-launch-at-startup',
@@ -65,6 +66,7 @@ export const IPC = {
   MiniHideToTray: 'mini:hide-to-tray',
 
   // Player Bridge (preload <-> main)
+  BridgeDiagnostic: 'bridge:playback-diagnostic',
   BridgeState: 'bridge:playback-state',
   BridgeCommand: 'bridge:player-command',
   BridgeOpenSettings: 'bridge:open-settings',
@@ -106,6 +108,7 @@ export interface IpcInvokeMap {
   [IPC.AppOpenRepository]: { args: []; result: void };
 
   [IPC.SettingsGet]: { args: []; result: Settings };
+  [IPC.SettingsSetTheme]: { args: [theme: Settings['theme']]; result: Settings };
   [IPC.SettingsSetCloseAction]: { args: [action: CloseAction]; result: Settings };
   [IPC.SettingsSetAutoCheckUpdates]: { args: [enabled: boolean]; result: Settings };
   [IPC.SettingsSetLaunchAtStartup]: {
@@ -209,6 +212,7 @@ export interface SettingsApi {
   onShortcutStatuses(listener: (statuses: ShortcutStatusMap) => void): Unsubscribe;
   onUpdaterState(listener: (state: UpdateState) => void): Unsubscribe;
 
+  setTheme(theme: Settings['theme']): Promise<Settings>;
   setCloseAction(action: CloseAction): Promise<Settings>;
   setAutoCheckUpdates(enabled: boolean): Promise<Settings>;
   setLaunchAtStartup(enabled: boolean): Promise<StartupResult>;

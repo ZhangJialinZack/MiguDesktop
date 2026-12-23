@@ -169,6 +169,7 @@ function installMainWorldBridge(token: string): void {
     'emptied',
     'seeking',
     'seeked',
+    'waiting', 'stalled', 'loadstart',
     'timeupdate',
     'ratechange',
     'volumechange',
@@ -1249,10 +1250,10 @@ function installMainWorldBridge(token: string): void {
   };
 
   const getActiveMedia = (): HTMLMediaElement | null => {
-    const live = pruneMediaRefs();
     if (activeMedia && !activeMedia.paused && !activeMedia.ended) {
       return activeMedia;
     }
+    const live = pruneMediaRefs();
     let playing: HTMLMediaElement | null = null;
     live.forEach((element) => {
       if (!playing && !element.paused && !element.ended) playing = element;
@@ -1333,6 +1334,35 @@ function installMainWorldBridge(token: string): void {
     }, delay);
   };
 
+  let lastSampleAt = 0;
+  const waitingSince = new WeakMap<HTMLMediaElement, number>();
+  const reportMedia = (el: HTMLMediaElement, event: string): void => {
+    const now = performance.now();
+    if (event === 'waiting' && !waitingSince.has(el)) waitingSince.set(el, now);
+    const start = waitingSince.get(el);
+    if (['playing', 'pause', 'emptied', 'error'].includes(event)) waitingSince.delete(el);
+    let bufferedSec = 0;
+    try {
+      const ranges = el.buffered;
+      for (let i = 0; i < ranges.length; i++) {
+        if (ranges.start(i) <= el.currentTime && ranges.end(i) >= el.currentTime) {
+          bufferedSec = ranges.end(i) - el.currentTime;
+          break;
+        }
+      }
+    } catch { return; }
+    const tickDelayMs = event === 'sample' && lastSampleAt
+      ? Math.max(0, Math.round(now - lastSampleAt - 10000)) : null;
+    if (event === 'sample') lastSampleAt = now;
+    if (event === 'playing' || event === 'pause') lastSampleAt = 0;
+    post('diagnostic', {
+      tickDelayMs,
+      event, position: el.currentTime, bufferedSec, readyState: el.readyState,
+      networkState: el.networkState, seeking: el.seeking, errorCode: el.error?.code ?? 0,
+      waitMs: start === undefined ? null : Math.round(now - start),
+    });
+  };
+
   const handleMediaEvent = (event: Event): void => {
     const element = event.currentTarget;
     if (!isMediaElement(element)) return;
@@ -1340,6 +1370,10 @@ function installMainWorldBridge(token: string): void {
       activeMedia = element;
     } else if (!activeMedia && !element.paused) {
       activeMedia = element;
+    }
+    if (element === activeMedia && ['waiting', 'stalled', 'playing', 'pause', 'error',
+      'seeking', 'seeked', 'emptied', 'loadstart'].includes(event.type)) {
+      reportMedia(element, event.type);
     }
     requestEmit(URGENT_EVENTS[event.type] === true);
   };
@@ -2044,6 +2078,7 @@ function installMainWorldBridge(token: string): void {
       const next = normalizeToneFlag(data.payload);
       if (next) {
         preferredAudioQuality = next;
+        if (activeMedia) reportMedia(activeMedia, 'quality-change');
         reloadCurrentTrackForQuality(next);
       }
     }
@@ -2052,27 +2087,28 @@ function installMainWorldBridge(token: string): void {
   // Periodic ~500ms tick while playing keeps progress smooth even when the page
   // throttles timeupdate events or plays in a detached Audio instance.
   window.setInterval(() => {
-    if (snapshot().isPlaying) requestEmit(false);
+    const current = getActiveMedia();
+    if (current && !current.paused && !current.ended) requestEmit(false);
   }, 500);
+
+  window.setInterval(() => {
+    if (activeMedia && !activeMedia.paused && !activeMedia.ended) reportMedia(activeMedia, 'sample');
+  }, 10000);
 
   const startDomObservation = (): void => {
     scanMedia();
     try {
       const target = document.documentElement || document;
       if (typeof MutationObserver === 'function' && target) {
-        let mediaScanTimer: number | null = null;
-        let lastMediaScanAt = Date.now();
-        const scheduleMediaScan = (): void => {
-          if (mediaScanTimer !== null) return;
-          const wait = Math.max(0, 200 - (Date.now() - lastMediaScanAt));
-          mediaScanTimer = window.setTimeout(() => {
-            mediaScanTimer = null;
-            lastMediaScanAt = Date.now();
-            scanMedia();
-          }, wait);
-        };
-        const observer = new MutationObserver(() => {
-          scheduleMediaScan();
+        const observer = new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (isMediaElement(node)) watchMedia(node);
+              else if (node instanceof Element && node.childElementCount) {
+                node.querySelectorAll('audio,video').forEach(watchMedia);
+              }
+            }
+          }
         });
         observer.observe(target, { childList: true, subtree: true });
       }
@@ -2242,7 +2278,6 @@ function handleRawSnapshot(snapshot: RawMediaSnapshot): void {
     applyAudioQualityButtonState();
     renderAudioQualityPopoverIfOpen();
   }
-  sendMediaSessionUpdate(state, snapshot.hasMedia);
 
   const key = [
     state.title,
@@ -2254,6 +2289,7 @@ function handleRawSnapshot(snapshot: RawMediaSnapshot): void {
     state.duration.toFixed(1),
   ].join('\u0001');
   if (key !== lastSentKey) {
+    sendMediaSessionUpdate(state, snapshot.hasMedia);
     lastSentKey = key;
     currentState = state;
     ipcRenderer.send(IPC.BridgeState, state);
@@ -3246,6 +3282,7 @@ function installSidebarPopoverFit(): void {
 
 const MAIN_WORLD_MESSAGE_RATE_LIMITS: Record<string, number> = {
   ready: 5,
+  diagnostic: 12,
   state: 120,
   action: 30,
   'lyrics-catalog': 20,
@@ -3290,6 +3327,14 @@ window.addEventListener('message', (event: MessageEvent) => {
       sendMediaSessionUpdate(currentState, lastRawSnapshot?.hasMedia === true);
       sendToMainWorld('request-state', null);
       sendToMainWorld('set-audio-quality', preferredAudioQuality);
+      break;
+    case 'diagnostic':
+      if (data.payload && typeof data.payload === 'object') {
+        ipcRenderer.send(IPC.BridgeDiagnostic, {
+          ...data.payload,
+          actualQuality: getEffectiveActualAudioQuality(),
+        });
+      }
       break;
     case 'state':
       if (isRawSnapshot(data.payload)) handleRawSnapshot(data.payload);

@@ -44,6 +44,22 @@ import {
  * 5. Hide top promotional banner and let native content padding handle spacing.
  */
 const HIDE_CLIENT_LINK_CSS = `
+@media (prefers-color-scheme: dark) {
+  /* Keep the hosted SPA's light palette legible even on new routes.
+     Restore artwork and authentication frames to their original colors. */
+  html { background: white !important; filter: invert(.93) hue-rotate(180deg) !important; }
+  :is(img, video, canvas, iframe, picture > img, .migu-logo, [style*="background-image: url"]) {
+    filter: invert(1) hue-rotate(180deg) !important;
+  }
+  :is(.migu-logo, [style*="background-image: url"]) img { filter: none !important; }
+  /* Decorative tiles and monochrome icons should follow the foreground palette. */
+  img:is([src*="/FM-"], [src*="/provite-"], [src*="/classic-"], [src*="/video-"]),
+  #pageHeader .search-content img, [class*="rank"] img[src^="data:"] {
+    filter: none !important;
+  }
+  :has(> img[src*="/headset-"]) { color: #111 !important; text-shadow: 0 1px 3px white; }
+  #pageHeader input::placeholder, .footer-player .play-slider span { color: #525965 !important; }
+}
 #pageHeader .download-login .right-login > .download-client { display: none !important; }
 .footer-container { display: none !important; }
 .migu-operation img[title="意见反馈"],

@@ -82,9 +82,19 @@ MiguDesktop 直接承载咪咕音乐官方 v5 网页（`https://music.migu.cn/v5
 
 ---
 
+## 外观与播放诊断
+
+在「设置 → 常规与窗口 → 外观」选择跟随系统、日间或夜间。乐库、设置、迷你播放器和悬浮歌词同步切换，重启后保留选择。悬浮歌词上的主题按钮也可切换全局外观。
+
+macOS 本地诊断日志位于 `~/Library/Application Support/MiguDesktop/playback.jsonl`。播放时每 10 秒采样，额外记录等待、恢复、跳转、音质变更和错误。仅保留当前文件和一份轮转备份，每份约 512 KiB，不记录媒体地址、歌曲名和登录凭据。
+
+- 对照卡顿时间看 `waiting` 后的 `playing.waitMs` 和 `bufferedSec`。起播、切歌或拖动时的等待需单独判断。
+- `errorCode` 为 2 表示网络错误，3 表示解码错误。单个 `stalled` 事件不能证明声音中断。
+- `preferredQuality` 为偏好档位，`actualQuality` 是页面反馈或媒体地址推断的档位，无法判断时为 null。`tickDelayMs` 表示采样定时器的额外延迟。
+
 ## 📦 下载与安装
 
-当前没有 GitHub Release。完整 DMG 超过 GitHub 普通文件 100MB 上限，且本仓库是 Fork，无法使用 Git LFS，因此安装包拆成两个分卷放在 [`downloads/`](https://github.com/ZhangJialinZack/MiguDesktop/tree/main/downloads)。
+优先查看 [GitHub Releases](https://github.com/ZhangJialinZack/MiguDesktop/releases)。如无完整 DMG，可使用仓库中的两个分卷，位于 [`downloads/`](https://github.com/ZhangJialinZack/MiguDesktop/tree/main/downloads)。
 
 **macOS（Apple Silicon）**
 
@@ -96,7 +106,7 @@ MiguDesktop 直接承载咪咕音乐官方 v5 网页（`https://music.migu.cn/v5
 
 1. 下载上面两个分卷和 SHA256SUMS 到同一目录。
 2. 合并安装包：`cat MiguDesktop-mac-arm64.dmg.part-aa MiguDesktop-mac-arm64.dmg.part-ab > MiguDesktop-mac-arm64.dmg`
-3. 运行 `shasum -a 256 -c SHA256SUMS`，确认结果为 OK。如果校验失败，请勿安装。当前校验值为 `03c04412ce70f8a254cad032fa25ffc7c23fa32d09c31878868e53d42634740f`。
+3. 运行 `shasum -a 256 -c SHA256SUMS`，确认结果为 OK。如果校验失败，请勿安装。当前校验值为 `24fdb7eadb8d094a17437ad337b65f08451ada96bcebf665686c5da71e3f20c4`。
 4. 打开 DMG，将 MiguDesktop 拖入「应用程序」，推出磁盘映像后从「应用程序」启动。
 5. 若系统无法验证开发者，请先核对来源与校验值。仅在确认信任此版本时，前往「系统设置 → 隐私与安全性」使用「仍要打开」，或在应用图标上右键选择「打开」。若系统报告恶意软件或文件损坏，请停止安装。
 

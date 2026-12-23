@@ -171,6 +171,7 @@ export function sanitizeSettings(raw: unknown): Settings {
 
   return {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
+    theme: raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : 'system',
     closeAction,
     bounds: sanitizeBounds(raw.bounds, defaults.bounds),
     miniPlayerPosition,

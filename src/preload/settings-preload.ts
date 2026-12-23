@@ -49,6 +49,7 @@ const api: SettingsApi = {
   onUpdaterState: (listener) =>
     subscribe<UpdateState>(IPC.EventUpdaterState, listener),
 
+  setTheme: (theme) => invoke<Settings>(IPC.SettingsSetTheme, theme),
   setCloseAction: (action: CloseAction) =>
     invoke<Settings>(IPC.SettingsSetCloseAction, action),
   setAutoCheckUpdates: (enabled: boolean) =>

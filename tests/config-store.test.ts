@@ -307,3 +307,11 @@ describe('writeFileAtomic', () => {
     expect(listTmpFiles(path.dirname(nested))).toEqual([]);
   });
 });
+
+it('migrates old theme settings and preserves explicit appearance choices', () => {
+  expect(sanitizeSettings({}).theme).toBe('system');
+  expect(sanitizeSettings({ theme: 'unexpected' }).theme).toBe('system');
+  for (const theme of ['dark', 'light', 'system']) {
+    expect(sanitizeSettings({ theme }).theme).toBe(theme);
+  }
+});

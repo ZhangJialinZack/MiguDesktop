@@ -310,3 +310,19 @@ button:focus-visible {
     animation-duration: 0ms !important;
   }
 }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface: #1e2129;
+    --border: #353945;
+    --text: #f3f4f8;
+    --muted: #adb4c5;
+    --icon: #ced2df;
+    --accent: #ff629a;
+    --accent-hover: #ff88b0;
+    --soft: #282c36;
+    --soft-hover: #343946;
+    --track: #454a57;
+  }
+}

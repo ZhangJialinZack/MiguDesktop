@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   app,
   BrowserWindow,
+  nativeTheme,
   Menu,
   dialog,
   globalShortcut,
@@ -187,6 +188,7 @@ async function bootstrap(): Promise<void> {
   );
   let settings: Settings = configStore.load();
   if (process.platform === 'darwin') settings.lyrics.surface = 'floating';
+  nativeTheme.themeSource = settings.theme;
   let playbackState: PlaybackState = createIdlePlaybackState();
   let lyricsState: LyricsState = createIdleLyricsState();
   let lyricsRequestSeq = 0;
@@ -882,6 +884,13 @@ async function bootstrap(): Promise<void> {
     openRepository: async () => {
       await shell.openExternal(REPO_URL);
     },
+    setTheme: (theme) => {
+      if (theme !== 'system' && theme !== 'light' && theme !== 'dark') {
+        throw new Error('Invalid theme');
+      }
+      nativeTheme.themeSource = theme;
+      return persistSettings({ ...settings, theme });
+    },
     setCloseAction: (action) => {
       if (action !== 'quit' && action !== 'minimize-to-tray') {
         throw new Error('Invalid close action');
@@ -1063,6 +1072,9 @@ async function bootstrap(): Promise<void> {
           updateLyricsSettings({
             mode: settings.lyrics.mode === 'double' ? 'single' : 'double',
           });
+          break;
+        case 'toggleTheme':
+          runtime.setTheme(nativeTheme.shouldUseDarkColors ? 'light' : 'dark');
           break;
         case 'toggleSurface':
           updateLyricsSettings({

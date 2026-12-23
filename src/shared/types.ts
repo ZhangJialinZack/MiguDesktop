@@ -56,6 +56,7 @@ export interface LyricsSettings {
 
 export interface Settings {
   schemaVersion: number;
+  theme: 'system' | 'light' | 'dark';
   closeAction: CloseAction;
   bounds: WindowBounds;
   miniPlayerPosition: ScreenPoint | null;
@@ -101,6 +102,7 @@ export type LyricsCommand =
   | 'fontDown'
   | 'fontUp'
   | 'toggleMode'
+  | 'toggleTheme'
   | 'toggleSurface'
   | 'lock'
   | 'close';

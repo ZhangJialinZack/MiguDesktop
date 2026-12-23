@@ -48,6 +48,7 @@ const headerVersion = byId<HTMLSpanElement>('header-version');
 const currentVersion = byId<HTMLSpanElement>('current-version');
 const aboutVersion = byId<HTMLSpanElement>('about-version');
 
+const themeRadios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="theme"]'));
 const closeRadios = Array.from(
   document.querySelectorAll<HTMLInputElement>('input[name="close-action"]'),
 );
@@ -196,6 +197,7 @@ function renderSizeInputs(force: boolean): void {
 
 function renderGeneral(forceSizeInputs = false): void {
   if (!settings) return;
+  for (const radio of themeRadios) radio.checked = radio.value === settings.theme;
   for (const radio of closeRadios) {
     radio.checked = radio.value === settings.closeAction;
   }
@@ -910,6 +912,17 @@ async function handleOpenRepository(): Promise<void> {
 }
 
 function bindEvents(): void {
+  for (const radio of themeRadios) {
+    radio.addEventListener('change', async () => {
+      if (!radio.checked) return;
+      try {
+        setSettings(await api.setTheme(radio.value as Settings['theme']));
+      } catch (error) {
+        if (settings) setSettings(settings);
+        showToast(`外观设置失败：${errorText(error)}`);
+      }
+    });
+  }
   for (const radio of closeRadios) {
     radio.addEventListener('change', () => {
       if (!radio.checked) return;

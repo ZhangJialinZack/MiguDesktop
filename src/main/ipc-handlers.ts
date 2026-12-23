@@ -1,4 +1,6 @@
-import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import path from 'node:path';
+import { createPlaybackLog } from './playback-log';
+import { app, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import {
   IPC,
   type InvokeArgs,
@@ -34,6 +36,7 @@ export interface IpcRuntime {
   getShortcutStatuses(): ShortcutStatusMap;
   openRepository(): Promise<void>;
 
+  setTheme(theme: Settings['theme']): Settings;
   setCloseAction(action: CloseAction): Settings;
   setAutoCheckUpdates(enabled: boolean): Settings;
   setLaunchAtStartup(enabled: boolean): Promise<StartupResult>;
@@ -150,6 +153,7 @@ export function registerIpcHandlers(
   );
 
   registerSettingsInvoke(IPC.SettingsGet, runtime, () => runtime.getSettings());
+  registerSettingsInvoke(IPC.SettingsSetTheme, runtime, (theme) => runtime.setTheme(theme));
   registerSettingsInvoke(
     IPC.SettingsSetCloseAction,
     runtime,
@@ -285,6 +289,11 @@ export function registerIpcHandlers(
 
   // Player Bridge state arrives only from the Main Window's preload. The remote
   // Migu page cannot send IPC directly (contextIsolation + no nodeIntegration).
+  const logPlayback = createPlaybackLog(path.join(app.getPath('userData'), 'playback.jsonl'));
+  ipcMain.on(IPC.BridgeDiagnostic, (event, raw: unknown) => {
+    if (!runtime.isMainSender(event.sender)) return;
+    logPlayback(raw, runtime.getSettings().audioQuality);
+  });
   ipcMain.on(IPC.BridgeState, (event, raw: unknown) => {
     if (!runtime.isMainSender(event.sender)) return;
     runtime.ingestBridgeState(raw);
