@@ -94,9 +94,11 @@ macOS 本地诊断日志位于 `~/Library/Application Support/MiguDesktop/playba
 
 ## 📦 下载与安装
 
-优先查看 [GitHub Releases](https://github.com/ZhangJialinZack/MiguDesktop/releases)。如无完整 DMG，可使用仓库中的两个分卷，位于 [`downloads/`](https://github.com/ZhangJialinZack/MiguDesktop/tree/main/downloads)。
-
 **macOS（Apple Silicon）**
+
+[下载完整 DMG](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest/download/MiguDesktop-mac-arm64.dmg) · [SHA256SUMS](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest/download/SHA256SUMS) · [最新发布说明](https://github.com/ZhangJialinZack/MiguDesktop/releases/latest)
+
+**备用分卷**（仅在完整 DMG 下载失败时使用）
 
 - [分卷 1](https://github.com/ZhangJialinZack/MiguDesktop/raw/main/downloads/MiguDesktop-mac-arm64.dmg.part-aa)
 - [分卷 2](https://github.com/ZhangJialinZack/MiguDesktop/raw/main/downloads/MiguDesktop-mac-arm64.dmg.part-ab)
@@ -104,9 +106,9 @@ macOS 本地诊断日志位于 `~/Library/Application Support/MiguDesktop/playba
 
 当前默认版本为 **Ad Hoc 临时签名测试版**，未使用 Developer ID 签名，未通过 Apple 公证。签名不验证开发者身份，macOS 可能阻止首次打开。仅适用于 Apple 芯片 Mac。
 
-1. 下载上面两个分卷和 SHA256SUMS 到同一目录。
-2. 合并安装包：`cat MiguDesktop-mac-arm64.dmg.part-aa MiguDesktop-mac-arm64.dmg.part-ab > MiguDesktop-mac-arm64.dmg`
-3. 运行 `shasum -a 256 -c SHA256SUMS`，确认结果为 OK。如果校验失败，请勿安装。当前校验值为 `24fdb7eadb8d094a17437ad337b65f08451ada96bcebf665686c5da71e3f20c4`。
+1. 将完整 DMG 和对应的 SHA256SUMS 下载到同一目录。
+2. 已有完整 DMG 可跳过本步。如使用备用下载，请取两个分卷和分卷区的校验文件，然后合并：`cat MiguDesktop-mac-arm64.dmg.part-aa MiguDesktop-mac-arm64.dmg.part-ab > MiguDesktop-mac-arm64.dmg`
+3. 运行 `shasum -a 256 -c SHA256SUMS`，确认结果为 OK。如果校验失败，请勿安装。仓库备用分卷对应的校验值为 `24fdb7eadb8d094a17437ad337b65f08451ada96bcebf665686c5da71e3f20c4`。
 4. 打开 DMG，将 MiguDesktop 拖入「应用程序」，推出磁盘映像后从「应用程序」启动。
 5. 若系统无法验证开发者，请先核对来源与校验值。仅在确认信任此版本时，前往「系统设置 → 隐私与安全性」使用「仍要打开」，或在应用图标上右键选择「打开」。若系统报告恶意软件或文件损坏，请停止安装。
 
